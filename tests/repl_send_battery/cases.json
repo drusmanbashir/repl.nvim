@@ -1,5 +1,5 @@
 {
- "about": "Expected-outcome table for tests/repl_send_battery.sh. Authority: the M-x cell-send contract in the source REPL documentation 'M-x cell-send contract (python)' (contract = its numbered items) and the operator rulings of 2026-10-02 ('DO NOT SKIP LINES TO PASS INTO REPL'; M-x is a faithful pipe: IPython ends as if the file ran top to bottom; a cell continued by a deeper next cell is held; indented `# %%` splits cells; iron out of scope). Each step feeds `keys` through the real mapping (after placing the cursor, when given). `source` = the fixture lines the payload must carry, every line in order (indentation may shift unless `verbatim`). `expect` = what the real IPython must report afterwards: state idle (ran, back at In[]) or waiting (held at a continuation prompt); names that must exist; values = expression -> repr; absent names; errors IPython must raise (default none).",
+ "about": "Expected-outcome table for tests/repl_send_battery.sh. Authority: the M-x cell-send contract in the source REPL documentation 'M-x cell-send contract (python)' (contract = its numbered items) and the operator rulings of 2026-10-02 ('DO NOT SKIP LINES TO PASS INTO REPL'; M-x is a faithful pipe: IPython ends as if the file ran top to bottom; a cell continued by a deeper next cell is held; indented `# %%` splits cells; iron out of scope). Each step feeds `keys` through the real mapping (after placing the cursor, when given). `text` = the exact payload of a mid-line code unit (M-y). `source` = the fixture lines the payload must carry, every line in order (indentation may shift unless `verbatim`). `expect` = what the real IPython must report afterwards: state idle (ran, back at In[]) or waiting (held at a continuation prompt); names that must exist; values = expression -> repr; absent names; errors IPython must raise (default none).",
  "cases": [
   {
    "id": "V01",
@@ -287,6 +287,22 @@
    "steps": [
     {"cursor": [1, 0], "keys": "<M-x>", "source": [1, 276], "cursor_after": 278, "verbatim": true, "expect": {"state": "waiting", "absent": ["deepcopy", "Compose", "run_w", "run_p"]}},
     {"keys": "<M-x>", "source": [278, 289], "cursor_after": 291, "verbatim": true, "expect": {"state": "idle", "errors": ["ModuleNotFoundError"]}, "cursor": [279, 0]}
+   ]
+  },
+  {
+   "id": "V23",
+   "fixture": "V23_series_selection_units.py",
+   "structure": "a function body with a multi-line if/else, then a multi-line list comprehension whose last line holds a parenthesised conditional expression with a call on an attribute argument",
+   "provenance": "~/code/dicom_utils/dicom_utils/series_selection.py:57-99 (working tree 2026-12-11) + 1cd31cc:dicom_utils/series_selection.py:116-129 (line 122 = fixture line 52)",
+   "decision": "M-y sends the langkit code unit under the cursor through send_text: on `if` of a statement the whole if/else, dedented; on a callee the call; on an argument's member name the attribute; on `if` of a conditional expression just that expression",
+   "contract": "langkit.nvim SPEC.md § 5 send, § 8 send_text",
+   "purpose": "M-y hands IPython the whole code unit, which runs without SyntaxError",
+   "seed": "V23.py",
+   "steps": [
+    {"cursor": [19, 4], "keys": "<M-y>", "source": [19, 24], "cursor_after": 19, "expect": {"state": "idle", "values": {"groups": "[['a1']]", "segments": "[('chest',)]"}}},
+    {"cursor": [52, 30], "keys": "<M-y>", "text": "is_mar(s.header)", "cursor_after": 52, "expect": {"state": "idle", "values": {"_": "True"}}},
+    {"cursor": [52, 39], "keys": "<M-y>", "text": "s.header", "cursor_after": 52, "expect": {"state": "idle", "values": {"_": "'HDR'"}}},
+    {"cursor": [52, 27], "keys": "<M-y>", "text": "\"mar\" if is_mar(s.header) else \"plain\"", "cursor_after": 52, "expect": {"state": "idle", "values": {"_": "'mar'"}}}
    ]
   }
  ]

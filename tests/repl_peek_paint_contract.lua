@@ -12,6 +12,15 @@
 local source = debug.getinfo(1, "S").source:sub(2)
 local root = vim.fs.dirname(vim.fs.dirname(source))
 package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
+-- langkit.nvim (a required dependency) picks the default peek expression; its
+-- python rows need the installed tree-sitter parser ($LANGKIT_PARSER_DIR, else
+-- the stdpath("state")/treesitter/*/ directory holding parser/python.so).
+local langkit_root = vim.env.REPL_LANGKIT_ROOT or (vim.fs.dirname(root) .. "/langkit.nvim")
+vim.opt.rtp:prepend(langkit_root)
+local parser_dir = vim.env.LANGKIT_PARSER_DIR
+  or vim.fn.fnamemodify(vim.fn.glob(vim.fn.stdpath("state") .. "/treesitter/*/parser/python.so", false, true)[1] or "", ":h:h")
+assert(vim.fn.filereadable(parser_dir .. "/parser/python.so") == 1, "no python parser (set LANGKIT_PARSER_DIR)")
+vim.opt.rtp:prepend(parser_dir)
 
 local peek = require("repl.peek")
 
@@ -153,6 +162,12 @@ do
   vim.notify = notify
   check("peek_running_notice", sent == 0 and vim.deep_equal(notices,
     {"DAP: values show once the program stops"}), vim.inspect(notices))
+  buffer_with({ '        and ("mar" if is_mar(s.header) else "plain") in sel["mar"]]' })
+  vim.bo.filetype = "python"
+  vim.api.nvim_win_set_cursor(0, { 1, 22 })
+  package.loaded["dap-sidecar.hover.hover"].show = function(expr) shown = expr; return true end
+  peek.peek()
+  check("peek_dap_gets_langkit_unit", shown == "is_mar(s.header)", vim.inspect(shown))
   package.loaded["repl.actions"].resolve_backend = function() return "slime" end
   peek.peek({expr="x"})
   check("peek_without_debugger_keeps_probe", sent == 1, "console sends=" .. sent)

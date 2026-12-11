@@ -1189,24 +1189,19 @@ function M.setup()
     local function send_text_snippet(text)
       if text == nil or text == "" then
         vim.notify("Nothing to send at cursor", vim.log.levels.WARN)
-        return
+        return false
       end
 
       if send_to_dap_repl(text, false) then
-        return
+        return true
       end
 
-      send_slime_text(text .. "\r")
+      return send_slime_text(text .. "\r")
     end
 
     local function send_word_under_cursor()
       local repl_send_context = require("repl.send_context")
       send_text_snippet(repl_send_context.word_under_cursor())
-    end
-
-    local function send_rest_of_line_from_cursor()
-      local repl_send_context = require("repl.send_context")
-      send_text_snippet(repl_send_context.rest_of_line_from_cursor())
     end
 
     local repl_cell = require("repl.cell")
@@ -1589,7 +1584,9 @@ function M.setup()
       peek_value = peek_value,
       send_line = send_current_line_and_move,
       send_word = send_word_under_cursor,
-      send_rest_of_line = send_rest_of_line_from_cursor,
+      send_text = function(ctx)
+        return send_text_snippet(ctx.text)
+      end,
       send_import = send_import_for_symbol,
       send_motion = send_motion,
       send_cell = function()

@@ -33,7 +33,7 @@ local DEFAULTS = {
   max_chars = 4000,
   inline_chars = 120,
   popup_lines = 20,
-  expr = "cexpr",
+  expr = "unit",
   server = true,
 }
 
@@ -361,7 +361,30 @@ local function await(path, anchor)
   end)
 end
 
+--- The langkit expression unit under the cursor (expr = "unit"): its text;
+--- false after a refusal (already notified); nil when the setting is another
+--- value or langkit has no language for this buffer (R, Octave, SageMath).
+local function unit_expression()
+  if tostring(setting("expr")):lower() ~= "unit" then
+    return nil
+  end
+  local langkit = require("langkit")
+  if not langkit.supports(0) then
+    return nil
+  end
+  local unit, err = langkit.unit({ only = "expression" })
+  if not unit then
+    vim.notify("langkit: " .. err.message, vim.log.levels.WARN)
+    return false
+  end
+  return unit.text
+end
+
 local function expression_under_cursor()
+  local unit = unit_expression()
+  if unit ~= nil then
+    return unit or nil
+  end
   local how = tostring(setting("expr")):lower()
   local expr = how == "cword" and vim.fn.expand("<cword>") or vim.fn.expand("<cexpr>")
   if expr == nil or expr == "" then
@@ -485,6 +508,12 @@ function M.peek(opts)
   local context = repl_actions.current_context()
   if select(1, repl_actions.resolve_backend(context)) == "dap" then
     local expr = opts.expr or (opts.visual and require("repl.send_context").visual_selection() or nil)
+    if expr == nil then
+      expr = unit_expression()
+      if expr == false then
+        return false
+      end
+    end
     if require("dap-sidecar.hover.hover").show(expr) == false then
       vim.notify("DAP: values show once the program stops", vim.log.levels.INFO)
     end

@@ -4,7 +4,14 @@ M.index = {
   { id = "send_selection", mode = "x", lhs = "<M-e>", desc = "REPL Send Selection" },
   { id = "send_line", mode = "n", lhs = "<M-e>", desc = "REPL Send Line" },
   { id = "send_word", mode = "n", lhs = "<M-w>", desc = "REPL Send Word" },
-  { id = "send_rest_of_line", mode = "n", lhs = "<M-y>", desc = "REPL Send Rest Of Line" },
+  {
+    mode = "n",
+    lhs = "<M-y>",
+    desc = "REPL Send Code Unit",
+    direct = function()
+      require("langkit").send()
+    end,
+  },
   { id = "send_import", mode = "n", lhs = "<M-i>", desc = "REPL Send Import" },
   { id = "send_motion", mode = "n", lhs = "<M-c>", desc = "REPL Send Motion", expr = true },
   { id = "send_block_and_move", mode = "n", lhs = "<M-x>", desc = "REPL Send Cell And Move" },

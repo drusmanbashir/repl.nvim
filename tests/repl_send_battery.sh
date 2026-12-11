@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # repl_send_battery.sh -- the editor -> IPython "send a code block" battery.
 #
-# PURPOSE: reds when <M-x> (cell), <M-X> (# SECTION: block) or visual <M-e>
+# PURPOSE: reds when <M-x> (cell), <M-X> (# SECTION: block), visual <M-e> or <M-y> (code unit)
 # hands IPython a payload that drops a source line, raises SyntaxError /
 # IndentationError, fails to run, runs a block that should be held open for the
 # next cell, or leaves IPython waiting when the block was complete.
@@ -15,8 +15,8 @@
 # ~/code/regex1, ~/code/fran, ~/code/label_analysis):
 #   1. capture.lua: headless nvim loads the repo's repl.slime spec through
 #      directly configures repl.nvim and vim-slime, feeds the real mappings, and
-#      stops at the fake kitty CLI
-#      (fake_kitty.py records the send-text bytes);
+#      stops at the fake Kitty remote-control socket
+#      (fake_kitty.py --battery-serve records the send-text bytes);
 #   2. judge.py: checks the payload line by line against the fixture, writes the
 #      same bytes into a real IPython in a pty (bracketed paste + Enter, as kitty
 #      does) and judges what IPython reports.
@@ -33,6 +33,8 @@
 #                while its named control stays green.
 # Exit: 0 ALL GREEN, 1 FAIL, 2 INCONCLUSIVE.
 # Env: NVIM_BIN, REPL_BATTERY_PYTHON (IPython + pexpect), REPL_BATTERY_VIM_SLIME_ROOT,
+#      REPL_BATTERY_LANGKIT_ROOT (default ../langkit.nvim), REPL_BATTERY_PARSER_DIR
+#      (default the stdpath("state")/treesitter/<host>/ holding parser/python.so),
 #      REPL_BATTERY_PLUGIN_ROOT (plugin dir under test), REPL_BATTERY_EVIDENCE.
 set -uo pipefail
 
@@ -40,6 +42,8 @@ TESTS_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 BATTERY="$TESTS_DIR/repl_send_battery"
 PLUGIN_ROOT="${REPL_BATTERY_PLUGIN_ROOT:-$(cd -- "$TESTS_DIR/.." && pwd)}"
 VIM_SLIME_ROOT="${REPL_BATTERY_VIM_SLIME_ROOT:-$HOME/.local/share/nvim/lazy/vim-slime}"
+LANGKIT_ROOT="${REPL_BATTERY_LANGKIT_ROOT:-$(cd -- "$TESTS_DIR/../.." && pwd)/langkit.nvim}"
+PARSER_DIR="${REPL_BATTERY_PARSER_DIR:-$(dirname "$(dirname "$(ls -d "$HOME"/.local/state/nvim/treesitter/*/parser/python.so 2>/dev/null | head -1)")")}"
 NVIM_BIN="${NVIM_BIN:-$(command -v nvim || true)}"
 PY="${REPL_BATTERY_PYTHON:-$HOME/mambaforge/envs/dl/bin/python}"
 CASES="$BATTERY/cases.json"
@@ -59,6 +63,8 @@ inconclusive() { echo "INCONCLUSIVE repl_send_battery: $*"; exit 2; }
 [ -x "$PY" ] || inconclusive "no python at $PY (set REPL_BATTERY_PYTHON)"
 "$PY" -c "import IPython, pexpect, prompt_toolkit" 2>/dev/null || inconclusive "$PY lacks IPython/pexpect/prompt_toolkit"
 [ -d "$VIM_SLIME_ROOT" ] || inconclusive "$VIM_SLIME_ROOT is not installed"
+[ -f "$LANGKIT_ROOT/lua/langkit/init.lua" ] || inconclusive "no langkit.nvim at $LANGKIT_ROOT (set REPL_BATTERY_LANGKIT_ROOT)"
+[ -f "$PARSER_DIR/parser/python.so" ] || inconclusive "no parser/python.so under $PARSER_DIR (set REPL_BATTERY_PARSER_DIR)"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/repl-send-battery.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM
@@ -95,6 +101,7 @@ run_case() {
 		NVIM_SLIME_TARGET=kitty NVIM_SLIME_KITTY_BIN="$FAKEBIN/kitty" \
 		NVIM_SLIME_FOCUS_TARGET_HELPER="$FAKEBIN/kitty-focus-slime-target" \
 		BATTERY_PLUGIN_ROOT="$tree" BATTERY_VIM_SLIME_ROOT="$VIM_SLIME_ROOT" BATTERY_CASES="$CASES" \
+		BATTERY_LANGKIT_ROOT="$LANGKIT_ROOT" BATTERY_PARSER_DIR="$PARSER_DIR" \
 		BATTERY_CASE_ID="$id" BATTERY_FIXTURE="$cw/src/$fixture" BATTERY_CAPTURE_DIR="$cw/capture" \
 		BATTERY_FAKE_TREE="$cw/fake-tree.json" BATTERY_WORK="$cw" \
 		timeout 60 "$NVIM_BIN" --headless -n -i NONE -u NONE \

@@ -227,6 +227,13 @@ def judge_step(n, step, mstep, chunks, fixture_lines, ipy, evidence):
                 trailers += (b"",)  # item 4: a held paste has no execution Enter
             if trailer not in trailers:
                 problems.append("payload trailer after the paste is %r, expected %r" % (trailer, trailers))
+    unit = step.get("text")
+    if chunks and unit is not None:
+        # A mid-line code unit (M-y): the payload carries exactly that text.
+        paste_text, _ = split_paste(data)
+        got = (paste_text if paste_text is not None else data.decode("utf-8", "replace")).rstrip("\r\n")
+        if got != unit:
+            problems.append("payload is %r, expected exactly the unit %r" % (got[:160], unit))
     want_cursor = step.get("cursor_after")
     if want_cursor and mstep["cursor_after"][0] != want_cursor:
         problems.append("cursor landed on line %d, expected %d" % (mstep["cursor_after"][0], want_cursor))
