@@ -12,6 +12,7 @@ M.index = {
       require("langkit").send()
     end,
   },
+  { id = "send_rest_of_line", mode = "n", lhs = "<M-Y>", desc = "REPL Send Rest Of Line" },
   { id = "send_import", mode = "n", lhs = "<M-i>", desc = "REPL Send Import" },
   { id = "send_motion", mode = "n", lhs = "<M-c>", desc = "REPL Send Motion", expr = true },
   { id = "send_block_and_move", mode = "n", lhs = "<M-x>", desc = "REPL Send Cell And Move" },

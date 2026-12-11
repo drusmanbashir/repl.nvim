@@ -8,6 +8,19 @@ function M.word_under_cursor()
   return word
 end
 
+function M.rest_of_line_from_cursor()
+  local line = vim.api.nvim_get_current_line()
+  local col = vim.fn.col(".")
+  if col < 1 or col > #line then
+    return nil
+  end
+  local rest = line:sub(col)
+  if rest == "" then
+    return nil
+  end
+  return rest
+end
+
 --- R-SEND-03, shared source-send contract: region and import-block
 --- extraction, shared by every REPL backend.
 ---

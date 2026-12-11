@@ -5,7 +5,7 @@ REPL.NVIM                                                         *repl.nvim*
 Pair source buffers with exact Kitty REPL targets, focus them, inspect values,
 continue Python blocks across cells, restart in place, and jump from tracebacks
 back into source. vim-slime supplies code sending; langkit.nvim (required,
-|langkit|) picks the code unit for M-y and M-k. DAP sidecar, R.nvim and
+|langkit|) picks the code unit for M-y. DAP sidecar, R.nvim and
 Neopyter remain optional integrations.
 
 SETUP                                                              *repl-setup*
@@ -59,13 +59,11 @@ M-y     Send the code unit under the cursor (|langkit-unit|): the whole
         argument. Flashes the unit; a unit that cannot run alone is refused
         with a warning and nothing is sent. Backends implement the
         "send_text" action (context.text).
+M-Y     Send the rest of the line from the cursor, as typed.
 M-x     Send the current percent cell and advance.
 M-X     Send the current SECTION block and advance.
 M-i     Find and send the import for the symbol under the cursor.
-M-k     Inspect the expression's value without launching a session. The
-        expression is the langkit expression unit where langkit has the
-        buffer's language, else <cexpr>. g:ub_repl_peek_expr = "unit"
-        (default), "cexpr" or "cword".
+M-k     Inspect the expression's value without launching a session.
 M-R     Restart the bound Python, Octave or SageMath REPL in its terminal window.
 M-h     Focus the matching debug, notebook or ready terminal destination.
 

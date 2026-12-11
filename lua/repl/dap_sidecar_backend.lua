@@ -148,6 +148,9 @@ local ACTIONS = {
 	send_word = function()
 		send(require("repl.send_context").word_under_cursor())
 	end,
+	send_rest_of_line = function()
+		send(require("repl.send_context").rest_of_line_from_cursor())
+	end,
 	send_text = function(ctx)
 		return send(ctx.text)
 	end,

@@ -1204,6 +1204,11 @@ function M.setup()
       send_text_snippet(repl_send_context.word_under_cursor())
     end
 
+    local function send_rest_of_line_from_cursor()
+      local repl_send_context = require("repl.send_context")
+      send_text_snippet(repl_send_context.rest_of_line_from_cursor())
+    end
+
     local repl_cell = require("repl.cell")
 
     local function send_cell(move_after_send)
@@ -1584,6 +1589,7 @@ function M.setup()
       peek_value = peek_value,
       send_line = send_current_line_and_move,
       send_word = send_word_under_cursor,
+      send_rest_of_line = send_rest_of_line_from_cursor,
       send_text = function(ctx)
         return send_text_snippet(ctx.text)
       end,

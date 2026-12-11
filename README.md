@@ -9,7 +9,7 @@ With lazy.nvim and a local checkout:
 ```lua
 {
   dir = vim.fn.expand("~/code/plugins/repl.nvim"),
-  -- langkit.nvim picks the code unit `M-y` sends and `M-k` peeks.
+  -- langkit.nvim picks the code unit `M-y` sends.
   dependencies = { "jpalardy/vim-slime", { dir = vim.fn.expand("~/code/plugins/langkit.nvim") } },
   config = function()
     require("repl").setup({
@@ -49,7 +49,7 @@ With lazy.nvim and a local checkout:
 }
 ```
 
-Use the same setup table with other plugin managers after loading vim-slime. Kitty needs an enabled remote-control Unix socket. [langkit.nvim](../langkit.nvim) (tree-sitter code units; needs the language's tree-sitter parser) is required for `M-y` and the default `M-k` expression. Slime prepares the payload; the plugin sends it and queries Kitty through Neovim’s socket API. Python needs IPython. R, Lua, GNU Octave, SageMath, Conda and desktop window tools are needed only for the corresponding features. `systemd-run` caps are Linux user-session features; omitting that prefix leaves memory uncapped. Restart retains the configured Python command. The plugin adds the IPython options and bundled inspection server needed by its send/peek behavior.
+Use the same setup table with other plugin managers after loading vim-slime. Kitty needs an enabled remote-control Unix socket. [langkit.nvim](../langkit.nvim) (tree-sitter code units; needs the language's tree-sitter parser) is required for `M-y`. Slime prepares the payload; the plugin sends it and queries Kitty through Neovim’s socket API. Python needs IPython. R, Lua, GNU Octave, SageMath, Conda and desktop window tools are needed only for the corresponding features. `systemd-run` caps are Linux user-session features; omitting that prefix leaves memory uncapped. Restart retains the configured Python command. The plugin adds the IPython options and bundled inspection server needed by its send/peek behavior.
 
 The plugin follows the [Neovim plugin layout](https://neovim.io/doc/user/lua-plugin/). Its runtime code is under `lua/repl/`; Python helpers are bundled under `bin/` and `python/`.
 
@@ -70,7 +70,7 @@ The host configuration at `~/scripts/nvim/lua/user/repl_plugin.lua` documents th
 
 ## Keys and reverse focus
 
-The existing send/focus actions are available through `repl.backend`, `repl.actions` and `repl.focus_route`. `M-x` sends a cell; `M-X` sends a SECTION block; `M-e` sends a line or selection; `M-y` sends the code unit under the cursor (picked by [langkit.nvim](../langkit.nvim): the whole statement on its keyword, the call on a callee, the argument on an argument); `M-k` peeks the expression unit (the sidecar value popup while debugging, with no console text); `M-R` restarts; `M-h` focuses the paired destination. The Python continuation state belongs to each target and resets on restart.
+The existing send/focus actions are available through `repl.backend`, `repl.actions` and `repl.focus_route`. `M-x` sends a cell; `M-X` sends a SECTION block; `M-e` sends a line or selection; `M-y` sends the code unit under the cursor (picked by [langkit.nvim](../langkit.nvim): the whole statement on its keyword, the call on a callee, the argument on an argument); `M-Y` sends the rest of the line from the cursor; `M-k` peeks (the sidecar value popup while debugging, with no console text); `M-R` restarts; `M-h` focuses the paired destination. The Python continuation state belongs to each target and resets on restart.
 
 In a `.m` file that Neovim identifies as Octave, `# %%` marks a cell. `M-x` sends the cell to the paired Octave window. `M-R` starts a fresh Octave session in that same window using the configured command. Startup and restart wait for Octave's standard `octave:N>` prompt.
 
