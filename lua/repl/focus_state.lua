@@ -159,27 +159,6 @@ function M.read_state()
   return read_json(focus_state_path()) or {}
 end
 
-function M.read_same_source_target(family)
-  local state = M.read_state()
-  local source_targets = state._source_targets
-  local key = source_key(family)
-  if type(source_targets) ~= "table" or not key then
-    return nil
-  end
-
-  local entry = source_targets[key]
-  local window_id = type(entry) == "table" and tonumber(entry.window_id or "") or nil
-  if type(entry) ~= "table" or entry.family ~= family or not entry.listen_on or not window_id then
-    return nil
-  end
-
-  return {
-    family = family,
-    listen_on = entry.listen_on,
-    window_id = window_id,
-  }
-end
-
 function M.publish_target(target, resolve_target)
   if is_scrollback_pager() then
     return

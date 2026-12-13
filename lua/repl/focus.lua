@@ -2,9 +2,6 @@ local M = {}
 
 local host_paths = require("repl.config")
 local focus_state = require("repl.focus_state")
-local kitty_bin = host_paths.kitty_bin()
-local slime_focus_target_helper = vim.env.NVIM_SLIME_FOCUS_TARGET_HELPER
-  or host_paths.get().focus_target_helper
 local uv = vim.uv
 local kitty_rpc = require("repl.kitty_rpc")
 
@@ -12,65 +9,10 @@ function M.read_state()
   return focus_state.read_state()
 end
 
-function M.read_same_source_target(family)
-  return focus_state.read_same_source_target(family)
-end
-
 -- Shared with slime.lua through repl.kitty_tree; this used to be a second,
 -- uncached copy, so one send_cell paid for `kitty @ ls` twice.
 local function kitty_tree(listen_on)
   return (require("repl.kitty_tree").get(listen_on))
-end
-
-local function process_text(process)
-  if type(process) ~= "table" then
-    return tostring(process or "")
-  end
-
-  local parts = {}
-  for _, key in ipairs({ "cmdline", "argv", "command", "cmd", "exe" }) do
-    local value = process[key]
-    if type(value) == "table" then
-      table.insert(parts, table.concat(value, " "))
-    elseif value ~= nil then
-      table.insert(parts, tostring(value))
-    end
-  end
-  return table.concat(parts, " ")
-end
-
-local function contains_word(text, word)
-  return text:match("%f[%w]" .. vim.pesc(word) .. "%f[^%w]") ~= nil
-end
-
-local function process_matches_family(process, family)
-  local text = process_text(process)
-  if family == "python" then
-    return text:find("ipython", 1, true) ~= nil
-  end
-  if family == "r" then
-    return contains_word(text, "R") or contains_word(text, "arf") or contains_word(text, "radian")
-  end
-  if family == "lua" then
-    return contains_word(text, "lua") or contains_word(text, "luajit")
-  end
-  return false
-end
-
-local function window_matches_family(window, family)
-  local matchers = require("repl.kitty_discovery").window_process_matchers
-  local matches_process = matchers[family]
-  if matches_process then return matches_process(window) end
-  if family == "python" and matchers.sage(window) then return false end
-  if process_matches_family(window, family) then
-    return true
-  end
-  for _, process in ipairs(window.foreground_processes or {}) do
-    if process_matches_family(process, family) then
-      return true
-    end
-  end
-  return false
 end
 
 local function find_window_by_id(tree, wanted_window_id)
@@ -94,26 +36,11 @@ local function find_window_by_id(tree, wanted_window_id)
   return nil
 end
 
-local function find_family_window(tree, family)
-  for _, os_window in ipairs(tree or {}) do
-    for _, tab in ipairs(os_window.tabs or {}) do
-      for _, window in ipairs(tab.windows or {}) do
-        if window.id and window_matches_family(window, family) then
-          return {
-            platform_window_id = os_window.platform_window_id,
-            window_id = tonumber(window.id),
-          }
-        end
-      end
-    end
-  end
-  return nil
-end
-
 function M.resolve_target(target)
   target = vim.tbl_extend("force", {}, target or {})
   local listen_on = target.listen_on
-  if type(listen_on) ~= "string" or listen_on == "" then
+  local window_id = tonumber(target.window_id)
+  if type(listen_on) ~= "string" or listen_on == "" or not window_id then
     return nil
   end
 
@@ -122,11 +49,7 @@ function M.resolve_target(target)
     return nil
   end
 
-  local requested_window_id = tonumber(target.window_id)
-  local resolved = find_window_by_id(tree, requested_window_id)
-  if not resolved and not requested_window_id then
-    resolved = find_family_window(tree, target.family)
-  end
+  local resolved = find_window_by_id(tree, window_id)
   if not resolved then
     return nil
   end
@@ -285,6 +208,7 @@ local function register_pair(target)
   if target_kind ~= "kitty" or not family or not listen_on or listen_on == "" or not window_id then
     return false
   end
+  local slime_focus_target_helper = vim.env.NVIM_SLIME_FOCUS_TARGET_HELPER or host_paths.get().focus_target_helper
   if vim.fn.executable(slime_focus_target_helper) ~= 1 then
     return false
   end
@@ -323,20 +247,6 @@ function M.emit_changed(target)
     modeline = false,
     data = target,
   })
-end
-
-function M.publish_and_emit(target)
-  M.publish_target(target)
-  M.emit_changed(target)
-end
-
-function M.publish_backend_target(target)
-  local resolved = M.resolve_target(target)
-  if not resolved then
-    return false
-  end
-  M.publish_and_emit(resolved)
-  return true
 end
 
 return M

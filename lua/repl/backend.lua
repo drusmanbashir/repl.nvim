@@ -93,8 +93,9 @@ local function sync_python_focus_publish()
   if current_family() ~= "python" then
     return
   end
-  if type(_G.ub_slime_publish_focus_target) == "function" then
-    _G.ub_slime_publish_focus_target()
+  local slime = package.loaded["repl.slime"]
+  if slime and slime._setup then
+    slime.publish_active_slime_focus_target()
     return
   end
   require("repl.focus").publish_target({
@@ -163,8 +164,6 @@ function M.current()
     configure_slime_env(family)
   end
 
-  vim.g.ub_repl_backend_resolved = backend
-  vim.g["ub_repl_backend_resolved_" .. family] = backend
   return backend
 end
 
@@ -178,7 +177,6 @@ function M.tmux_enabled()
     enabled = in_tmux()
   end
 
-  vim.g.ub_repl_tmux_resolved = enabled
   return enabled
 end
 
@@ -194,11 +192,9 @@ function M.set_current(backend, family)
   end
 
   vim.g[family_backend_var(family)] = normalized
-  vim.g["ub_repl_backend_resolved_" .. family] = normalized
   vim.env[family_backend_env(family)] = normalized
   if family == "python" then
     vim.g.ub_repl_backend = normalized
-    vim.g.ub_repl_backend_resolved = normalized
     vim.env.NVIM_REPL_BACKEND = normalized
   end
   return true
@@ -211,7 +207,6 @@ function M.set_tmux_enabled(enabled)
   end
 
   vim.g.ub_repl_tmux = normalized
-  vim.g.ub_repl_tmux_resolved = normalized
   vim.env.NVIM_REPL_TMUX = normalized and "1" or "0"
   return true
 end
@@ -261,7 +256,7 @@ local function ensure_slime_runtime()
     vim.notify("Could not configure REPL Slime integration: " .. tostring(err), vim.log.levels.ERROR)
     return false
   end
-  return type(_G.ub_slime_use_repl_target) == "function"
+  return slime._setup == true
 end
 
 function M.ensure_iron_runtime()
@@ -373,12 +368,7 @@ function M.select_slime_target()
     return false
   end
 
-  if type(_G.ub_slime_select_repl_target) ~= "function" then
-    vim.notify("Could not open Slime target selector", vim.log.levels.WARN)
-    return false
-  end
-
-  _G.ub_slime_select_repl_target()
+  require("repl.slime").select_kitty_repl_target()
   return true
 end
 
@@ -388,7 +378,7 @@ function M.use_slime_target()
     return false
   end
 
-  _G.ub_slime_use_repl_target()
+  require("repl.slime").use_repl_target()
   return true
 end
 
@@ -398,10 +388,7 @@ function M.discover_slime_target()
   if not ensure_slime_runtime() then
     return false
   end
-  if type(_G.ub_slime_discover_repl_target) ~= "function" then
-    return false
-  end
-  return _G.ub_slime_discover_repl_target() == true
+  return require("repl.slime").discover_kitty_repl_target() == true
 end
 
 function M.toggle()
@@ -456,8 +443,9 @@ function M.setup_keymaps()
     if vim.bo.filetype ~= "python" then
       return
     end
-    if type(_G.ub_slime_launch_new_repl) == "function" then
-      _G.ub_slime_launch_new_repl()
+    local slime = package.loaded["repl.slime"]
+    if slime and slime._setup then
+      slime.launch_new_repl()
       return
     end
     vim.notify("Slime new REPL unavailable (plugin not loaded)", vim.log.levels.WARN)

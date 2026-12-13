@@ -62,10 +62,8 @@ function M.send_operator(motion_type)
 	send_motion_helper().move_below_sent_block()
 end
 
-_G.ub_dap_repl_send_op = M.send_operator
-
 local function arm_operator()
-	vim.o.operatorfunc = "v:lua.ub_dap_repl_send_op"
+	vim.o.operatorfunc = "v:lua.require'repl.dap_sidecar_backend'.send_operator"
 	return "g@"
 end
 

@@ -65,6 +65,12 @@ stale, namespace-mismatched, or fingerprint-mismatched state.
 
 ## Ownership and timing
 
+| Rule | Owner |
+| --- | --- |
+| Register the two vim-slime hooks once and dispatch through module methods. Use `M._setup` for provider readiness. | `repl.slime.setup` |
+| Resolve the Kitty child by the supplied socket and child ID before publishing a ready focus binding. | `repl.focus.resolve_target` |
+| Dispatch the debugger's send operator through its Lua module method. | `repl.dap_sidecar_backend.send_operator` |
+
 ### Current `<M-h>` work: destination
 
 | Current operation | Classification | Future owner |
