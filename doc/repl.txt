@@ -43,6 +43,14 @@ stdpath('data') .. '/repl/python-envs.json'. Missing parent directories are
 created on the first saved pairing. Explicit project mappings and default_env
 win; a missing map uses CONDA_DEFAULT_ENV or the legacy dl default.
 
+The bundled IPython launcher applies write-ahead logging (SQLite WAL)
+and FULL synchronous writes to file-backed history after IPython loads
+its settings, including for new profiles. Custom commands keep their
+own `--config` path and any other history connection options.
+On X11, build the title helper with `make -C bin repl-x11-title` from
+the plugin checkout. A title-write warning leaves the first cell send and
+window binding in place. A placement warning leaves the terminal available.
+
 backend_config: optional JSON selecting providers by filetype. Default: Slime.
 python_paths: optional JSON of project-specific import roots.
 focus_back_helper: optional compiled OS-window raise helper, or a function

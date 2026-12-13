@@ -21,6 +21,62 @@ another account, and there it is not.
 """
 
 
+def __nvim_configure_history():
+    """Apply the REPL's durability settings after IPython loads its config."""
+    import sqlite3
+
+    try:
+        shell = get_ipython()  # noqa: F821 - IPython builtin
+    except NameError:
+        return
+    history = getattr(shell, "history_manager", None)
+    if history is None or not isinstance(history.db, sqlite3.Connection):
+        return
+
+    def configure(db):
+        if not db.execute("PRAGMA database_list").fetchone()[2]:
+            return  # SQLite cannot enable WAL for in-memory history.
+        autocommit_disabled = getattr(db, "autocommit", None) is False
+        if autocommit_disabled:
+            db.autocommit = True  # The PRAGMAs require no active transaction.
+        try:
+            mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+            if mode != "wal":
+                mode = db.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+            db.execute("PRAGMA synchronous=FULL")
+            if mode != "wal" or db.execute("PRAGMA synchronous").fetchone()[0] != 2:
+                raise sqlite3.OperationalError("WAL and FULL are required for REPL history")
+        finally:
+            if autocommit_disabled:
+                db.autocommit = False
+
+    previous_factory = history.connection_options.get("factory", sqlite3.Connection)
+
+    def factory(*args, **kwargs):
+        db = previous_factory(*args, **kwargs)
+        try:
+            configure(db)
+        except sqlite3.Error:
+            db.close()
+            raise
+        return db
+
+    # The writer may already have opened its connection. Reopen it in its own
+    # thread so it uses the same policy even with SQLite's thread checks enabled.
+    writer = history.save_thread
+    if writer is not None:
+        writer.stop()
+    try:
+        configure(history.db)
+        history.connection_options["factory"] = factory
+    except sqlite3.Error as exc:
+        history.log.warning("Could not configure REPL history: %s", exc)
+    finally:
+        if writer is not None:
+            history.save_thread = type(writer)(history)
+            history.save_thread.start()
+
+
 def __nvim_peek_boot():
     import os
     import socket
@@ -107,5 +163,6 @@ def __nvim_peek_boot():
         atexit.register(lambda p=path: os.path.exists(p) and os.unlink(p))
 
 
+__nvim_configure_history()
 __nvim_peek_boot()
-del __nvim_peek_boot
+del __nvim_configure_history, __nvim_peek_boot

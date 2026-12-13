@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ipython=$1
+generation=${2:-}
+command=${3:-}
+if [ -z "$generation" ]; then
+  read -r generation </proc/sys/kernel/random/uuid
+fi
+unset MPLBACKEND
+export DL_ROLE=repl UB_REPL_ID="$generation" QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"
+
+flags=(--no-autoindent --TerminalInteractiveShell.term_title=False)
+root="${BASH_SOURCE[0]%/bin/*}"
+peek_server="$root/python/repl_peek_server.py"
+if [ -f "$peek_server" ]; then flags+=(-i "$peek_server"); fi
+
+if [ -n "$command" ]; then
+  interpreter_path="$ipython"
+  if [[ "$interpreter_path" != /* ]]; then interpreter_path="$PWD/$interpreter_path"; fi
+  export PATH="${interpreter_path%/*}:$PATH"
+  for flag in "${flags[@]}"; do
+    command+=" '${flag//\'/\'\\\'\'}'"
+  done
+  exec -a sh /bin/sh -c "$command"
+fi
+exec "$ipython" "${flags[@]}"

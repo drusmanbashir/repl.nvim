@@ -492,35 +492,22 @@ function M.setup()
     -- UTF8_STRING property on the OS window as well.
     local x11_titles = not require("repl.paths").is_darwin()
       and vim.env.DISPLAY ~= nil and vim.env.DISPLAY ~= ""
-      and vim.fn.executable("xprop") == 1
+    local x11_title_bin = host_paths.root() .. "/bin/repl-x11-title"
 
-    local function net_wm_name_is_utf8(xid, window_title)
-      local out = vim.fn.system({ "xprop", "-id", tostring(xid), "_NET_WM_NAME" })
-      return type(out) == "string"
-        and out:find("UTF8_STRING", 1, true)
-        and out:find('"' .. window_title .. '"', 1, true)
+    local function x11_title_install_hint()
+      return "Missing " .. x11_title_bin .. ". Build it with make -C "
+        .. vim.fn.shellescape(host_paths.root() .. "/bin") .. " repl-x11-title"
     end
 
     local function set_os_window_title(platform_window_id, window_title)
-      -- GNOME white SSD bar paints UTF8_STRING _NET_WM_NAME only.
-      -- kitty @ set-window-title often leaves STRING (blank bar); xprop -set won't change type.
-      -- Remove → 8u set, retry until UTF8 value sticks (deterministic; no OCR).
-      local xid = tostring(platform_window_id)
-      for _ = 1, 8 do
-        vim.fn.system({ "xprop", "-id", xid, "-f", "WM_NAME", "8s", "-set", "WM_NAME", window_title })
-        vim.fn.system({ "xprop", "-id", xid, "-remove", "_NET_WM_NAME" })
-        vim.fn.system({ "xprop", "-id", xid, "-f", "_NET_WM_NAME", "8u", "-set", "_NET_WM_NAME", window_title })
-        vim.fn.system({ "xprop", "-id", xid, "-f", "_NET_WM_ICON_NAME", "8u", "-set", "_NET_WM_ICON_NAME", window_title })
-        if net_wm_name_is_utf8(xid, window_title) then
-          return true
-        end
-        vim.wait(100)
+      if vim.fn.executable(x11_title_bin) ~= 1 then
+        return x11_title_install_hint()
       end
-      vim.notify(
-        "OS title UTF8 set failed for xid=" .. xid .. " title=" .. window_title,
-        vim.log.levels.WARN
-      )
-      return false
+      local xid = tostring(platform_window_id)
+      vim.fn.system({ x11_title_bin, xid, window_title })
+      if vim.v.shell_error ~= 0 then
+        return "Could not set X11 title for window " .. xid .. ": " .. window_title
+      end
     end
 
     local function platform_window_id_for(listen_on, window_id)
@@ -537,31 +524,26 @@ function M.setup()
       return nil
     end
 
-    local function set_kitty_repl_titles(listen_on, window_id, window_title)
+    local function set_kitty_repl_titles(listen_on, window_id, window_title, xid)
       if not listen_on or listen_on == "" or not window_id or not window_title or window_title == "" then
         return
       end
-      kitty_rpc.request(listen_on, "set-window-title", { match = "id:" .. tostring(window_id), title = window_title })
-      kitty_rpc.request(listen_on, "set-tab-title", { match = "window_id:" .. tostring(window_id), title = window_title })
+      if x11_titles and not xid then xid = platform_window_id_for(listen_on, window_id) end
+      local titled, err = kitty_rpc.request_pair(listen_on,
+        { "set-window-title", { match = "id:" .. tostring(window_id), title = window_title } },
+        { "set-tab-title", { match = "window_id:" .. tostring(window_id), title = window_title } })
       -- The send path reads window.title back to compute the next title, so a
       -- cached pre-rename tree here would re-apply the old name forever.
       kitty_cache.invalidate(listen_on)
-      if not x11_titles then
-        -- kitty's own RPC titles are the whole story off X11; skipping also
-        -- avoids a 1.5s platform_window_id wait on every registration.
-        return
+      local warning = not titled and ("Could not set Kitty title for " .. window_title .. ": " .. tostring(err))
+      if x11_titles and not xid then
+        vim.wait(1500, function()
+          xid = platform_window_id_for(listen_on, window_id)
+          return xid ~= nil
+        end, 50)
       end
-      local xid = nil
-      vim.wait(1500, function()
-        xid = platform_window_id_for(listen_on, window_id)
-        return xid ~= nil
-      end, 50)
-      if not xid then
-        return
-      end
-      -- The Kitty commands have replied. Correct the server-side properties
-      -- before returning without holding the editor for a fixed settle time.
-      set_os_window_title(xid, window_title)
+      if x11_titles and xid then warning = set_os_window_title(xid, window_title) or warning end
+      if warning then vim.notify(warning, vim.log.levels.WARN) end
     end
 
     function current_kitty_target()
@@ -690,7 +672,7 @@ function M.setup()
           return true
         end
         return launch ~= nil and launch.exit_code ~= nil and launch.exit_code ~= 0
-      end, 100)
+      end, 20)
       return windows
     end
 
@@ -771,19 +753,29 @@ function M.setup()
       if not launcher or launcher == "" or vim.fn.executable(launcher) ~= 1 then
         return nil, "REPL launcher not found: " .. tostring(launcher)
       end
+      local x11_editor = tonumber(vim.env.WINDOWID) or (vim.env.WAYLAND_DISPLAY or "") == ""
+      if x11_titles and x11_editor and vim.fn.executable(x11_title_bin) ~= 1 then
+        return nil, x11_title_install_hint()
+      end
       local bufname = vim.api.nvim_buf_get_name(0)
       notify_launch("Launching " .. window_title .. " for " .. bufname, vim.log.levels.INFO)
       launch_log(string.format(
         "launch %s slot=%s buf=%s launcher=%s",
         window_title, window_title:match("%-(%d+)$") or "?", bufname, launcher
       ))
-      local launch = { launcher = launcher, stderr = {} }
+      local launch = { launcher = launcher, stderr = {}, stderr_tail = "" }
       vim.fn.jobstart({ launcher }, {
         detach = true,
+        clear_env = true,
         env = repl_launch_env(family, window_title, window_class),
         on_stderr = function(_, data)
+          if not data or #data == 0 then return end
+          data[1] = launch.stderr_tail .. data[1]
+          launch.stderr_tail = table.remove(data)
           for _, line in ipairs(data or {}) do
-            if line ~= "" then
+            if line:find("repl-launch: could not place ", 1, true) == 1 then
+              notify_launch_failure(line)
+            elseif line ~= "" then
               table.insert(launch.stderr, line)
             end
           end
@@ -802,6 +794,9 @@ function M.setup()
       end
       if #launch.stderr > 0 then
         table.insert(parts, table.concat(launch.stderr, " | "))
+      end
+      if launch.stderr_tail ~= "" then
+        table.insert(parts, launch.stderr_tail)
       end
       if #parts == 0 then
         return string.format("%s produced no REPL window in %dms", launch.launcher, REPL_LAUNCH_TIMEOUT_MS)
@@ -841,8 +836,9 @@ function M.setup()
       end
       windows = wait_for_env_kitty_windows(family, listen_on, title, window_class, launch, matches_process)
       if #windows > 0 then
-        set_kitty_repl_titles(listen_on, windows[1].id, window_title)
-        return windows, true
+        local window = windows[1]
+        set_kitty_repl_titles(listen_on, window.id, window_title, window._ub_repl_context.platform_window_id)
+        return windows, true, nil, window_title
       end
       return {}, true, repl_launch_error(launch)
     end
@@ -870,7 +866,7 @@ function M.setup()
       local ready = vim.wait(REPL_LAUNCH_TIMEOUT_MS, function()
         local text = kitty_rpc.get_text(listen_on, window_id)
         return text ~= nil and text:find("In %[%d+%]:") ~= nil
-      end, 100)
+      end, 20)
       if not ready then
         launch_log(string.format(
           "window %s drew no IPython prompt in %dms; sending anyway", tostring(window_id), REPL_LAUNCH_TIMEOUT_MS
@@ -921,14 +917,14 @@ function M.setup()
         return false
       end
 
-      local windows, launched_window, launch_error = nil, false, nil
+      local windows, launched_window, launch_error, launched_title
       if force_select then
         windows = filter_windows_matching_env(
           repl_kitty_windows_from_sources(known_kitty_listen_ons(listen_on), title, window_class),
           title
         )
       else
-        windows, launched_window, launch_error =
+        windows, launched_window, launch_error, launched_title =
           ensure_repl_kitty_window(family, listen_on, title, launcher, window_class)
       end
       if #windows == 0 then
@@ -984,7 +980,9 @@ function M.setup()
         -- Always force UTF8 OS title for python (reuse path otherwise leaves STRING / blank bar).
         -- Never rewrite env prefix (agent-repl ↔ dl-repl): title must match the
         -- process that was already filtered; only normalize slot numbering.
-        if family == "python" then
+        if family == "python" and launched_title then
+          vim.g[slime_state_name("title", family)] = launched_title
+        elseif family == "python" then
           local tree = kitty_tree_fresh(bound_listen)
           local window = kitty_window_by_id(tree, selected.window_id)
           local current_title = window and window.title or ""
@@ -1037,7 +1035,7 @@ function M.setup()
         return false
       end
 
-      set_kitty_repl_titles(listen_on, window.id, window_title)
+      set_kitty_repl_titles(listen_on, window.id, window_title, window._ub_repl_context.platform_window_id)
 
       if bind_kitty_repl(listen_on, window.id, family) then
         vim.notify(string.format("New %s REPL bound (window %d)", family, window.id), vim.log.levels.INFO)

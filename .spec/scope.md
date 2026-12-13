@@ -90,3 +90,12 @@ Do not count host placement preferences, the existing DAP console or generic rou
 **Astra independently agrees: YES.** Its strongest justification is the combination of external-session identity, runtime inspection and bidirectional focus.
 It rejects generic sends/cells as novelty and limits “UNIQUE” to the reviewed comparison set.
 Source inspection does not establish reliability outside the tested setup.
+### Cold launch
+
+| Rule | Owner |
+|---|---|
+| Skip remote control for an absent filesystem socket. Start the pinned default IPython directly and route custom commands through the restart launcher. | `bin/repl-launch` |
+| Use the same IPython startup flags and environment for direct and resolved launches. Keep the configured command and its own config arguments. | `bin/repl-ipython` |
+| Batch Kitty window and tab titles. Use the native X11 helper and give the build command when it is missing. If a title write fails, warn once and still bind and send at the IPython prompt. | `lua/repl/slime.lua` |
+| Verify SQLite WAL and FULL for file-backed history on the interactive and writer connections after IPython applies the user's config and options. | `python/repl_peek_server.py:__nvim_configure_history` |
+| Report one placement warning and keep the terminal available. | `bin/repl-launch` reports the host placement helper's error to `lua/repl/slime.lua`. |
