@@ -82,6 +82,21 @@ stale, namespace-mismatched, or fingerprint-mismatched state.
 | Route source sends to the debugger console only when the live adapter matches the source language. | `repl.router.resolve` |
 | Resolve a launch specification and build the child environment for launches and restarts. | `repl.specs` |
 
+### Association contracts
+
+| Contract | Rule | Owner |
+| --- | --- | --- |
+| `launcher_stdout` | Accept exactly one positive launcher child ID from complete stdout. | `repl.kitty_launch.start` |
+| `listing_after_launch` | Invalidate older socket listings on launch or restart confirmation. | `repl.instances` |
+| `peek_replacement` | Compare the kernel-reported socket peer PID with the captured interpreter before sending a quiet expression. Refresh on mismatch without pasting. | `repl.peek` |
+| `launcher_deadline` | One deadline releases all waiters and reaps the unfinished launcher group. | `repl.kitty_launch.start`, `repl.instances.initialize` |
+| `newer_bind` | Delayed association results can publish only for the buffer's current request. | `repl.instances` |
+| `fresh_bind` | Refresh eligible sockets before building the explicit Bind picker. | `repl.instances.bind_existing` |
+| `failed_restart` | After failure, retain membership when the exact interpreter is still live. | `repl.instances.restart` |
+
+Run each row with `nvim --headless -u NONE -l tests/repl_association_audit.lua <row>`, with
+`REPL_NVIM_ROOT` pointing to the revision under test and fresh private XDG directories.
+
 ### Current `<M-h>` work: destination
 
 | Current operation | Classification | Future owner |
@@ -207,7 +222,7 @@ launch algorithms.
 
 | Current method | Current responsibility | Design role |
 | --- | --- | --- |
-| `repl_python_env.context_root` / `resolve_for_buffer` | Project and conda environment resolution | Buffer-context producer; compute once per invalidation |
+| `repl.python_env.resolve_for_buffer` | Project and conda environment resolution | Buffer-context producer; compute once per invalidation |
 | `repl.specs.resolve` | Title, socket, launcher, executable/start command | Produce `repl_spec` from one environment resolution |
 | `repl_backend.current` / `set_current` | Family backend policy and transitions | Producer plus invalidation trigger |
 | `repl.focus_state.publish` | Projects the active spec and inventory member | Sole writer of active buffer and JSON projections |
@@ -226,11 +241,6 @@ both state publication and route claims. `VimLeavePre` removes routes naming
 the exiting editor while leaving other targets and editors untouched. Cleanup
 requires the route's publishing pid as well as its Kitty identity, so a nested
 Neovim with inherited environment cannot delete its parent's route.
-
-Current state is duplicated across `vim.b.slime_config`, per-family `vim.g`
-variables, the active focus JSON, and the pair registry. The active buffer
-context should be canonical inside Neovim; compatibility mirrors may remain
-during migration but must not independently resolve policy.
 
 ## LSP/import comparison
 

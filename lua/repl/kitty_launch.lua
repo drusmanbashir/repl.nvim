@@ -52,13 +52,14 @@ local function before_deadline(deadline, retry, fail)
   end
 end
 
-local function confirm_prompt(spec, target, callback)
+local function confirm_prompt(spec, target, callback, cancelled)
   local pattern = prompts[spec.family]
   if not pattern then return callback(target) end
   local deadline = vim.uv.hrtime() / 1e6 + timeout
   local function poll()
     rpc.request_async(target.listen_on, "get-text", { match = "id:" .. target.window_id, extent = "screen" },
       function(text)
+        if cancelled and cancelled() then return end
         if type(text) == "string" and text:match(pattern) then return callback(target) end
         before_deadline(deadline, poll, function()
           if spec.family == "python" then
@@ -73,15 +74,17 @@ local function confirm_prompt(spec, target, callback)
   poll()
 end
 
-local function confirm(spec, child_id, callback, previous_pid)
+local function confirm(spec, child_id, callback, previous_pid, cancelled)
   local deadline = vim.uv.hrtime() / 1e6 + timeout
   local function poll()
     discovery.list(spec.listen_on, child_id, function(records)
+      if cancelled and cancelled() then return end
       local record = records and records[1]
-      if record and record.kitty_pid and record.interpreter_pid and record.interpreter_pid ~= previous_pid
+      if record and record.window_id == child_id and record.kitty_pid
+        and record.interpreter_pid and record.interpreter_pid ~= previous_pid
         and discovery.compatible(record, spec)
       then
-        confirm_prompt(spec, record, callback)
+        confirm_prompt(spec, record, callback, cancelled)
         return
       end
       before_deadline(deadline, poll, function()
@@ -108,46 +111,48 @@ function M.start(spec, title, callback)
   vim.notify(message, vim.log.levels.INFO)
   local slot = title:match("%-(%d+)$") or "?"
   log("launch " .. title .. " slot=" .. slot .. " buf=" .. bufname .. " launcher=" .. spec.launcher)
-  local child_id, failed
-  local stdout, stderr = {}, {}
-  local function fail(detail)
-    if failed then return end
-    failed = true
-    notify_failure(detail)
-    callback(nil, detail)
+  local done, deadline, pid, exited, stdout_complete
+  local stderr = ""
+  local function finish(record, err)
+    if done then return end
+    done = true
+    if deadline and not deadline:is_closing() then deadline:close() end
+    if err then
+      if pid and (not exited or not stdout_complete) then vim.uv.kill(-pid, 9) end
+      notify_failure(err)
+    end
+    callback(record, err)
   end
   local job = vim.fn.jobstart({ spec.launcher }, {
     detach = true,
     clear_env = true,
+    stdout_buffered = true,
+    stderr_buffered = true,
     env = specs.child_env(spec, title),
     on_stdout = function(_, data)
-      vim.list_extend(stdout, data)
-      if child_id or failed or #data < 2 then return end
-      child_id = tonumber(stdout[1])
-      if child_id then
-        confirm(spec, child_id, function(record, err)
-          if failed then return end
-          if not record then return fail(err) end
-          M.title(record, title)
-          record.title = title
-          callback(record)
-        end)
-      end
+      stdout_complete = true
+      if done then return end
+      local child_id = tonumber(table.concat(data, "\n"):match("^([1-9]%d*)\n?$"))
+      if not child_id then return finish(nil, spec.launcher .. " did not return one positive Kitty child ID") end
+      confirm(spec, child_id, function(record, err)
+        if not record then return finish(nil, err) end
+        M.title(record, title)
+        record.title = title
+        finish(record)
+      end, nil, function() return done end)
     end,
-    on_stderr = function(_, data) vim.list_extend(stderr, data) end,
+    on_stderr = function(_, data) stderr = vim.trim(table.concat(data, "\n")) end,
     on_exit = function(_, code)
-      local detail = vim.trim(table.concat(stderr, "\n"))
-      if detail:find("repl-launch: could not place ", 1, true) then
-        notify_failure(detail)
-      end
-      if not child_id then
-        fail(spec.launcher .. " exited " .. code .. " without a Kitty child ID " .. detail)
-      elseif code ~= 0 then
-        log(spec.launcher .. " exited " .. code .. " " .. detail)
-      end
+      exited = true
+      if stderr:find("repl-launch: could not place ", 1, true) then notify_failure(stderr) end
+      if code ~= 0 then log(spec.launcher .. " exited " .. code .. " " .. stderr) end
     end,
   })
-  if job <= 0 then fail("Could not start " .. spec.launcher) end
+  if job <= 0 then return finish(nil, "Could not start " .. spec.launcher) end
+  pid = vim.fn.jobpid(job)
+  deadline = vim.defer_fn(function()
+    finish(nil, "REPL launch timed out: " .. spec.launcher)
+  end, 31000)
 end
 
 function M.reap_peek_sockets(files)

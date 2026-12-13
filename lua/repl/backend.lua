@@ -59,7 +59,7 @@ function M.family_for_filetype(filetype)
 end
 
 local function current_filetype(bufnr)
-  return vim.bo[bufnr or 0].filetype or ""
+  return vim.bo[bufnr or 0].filetype
 end
 
 local function current_family()
@@ -103,7 +103,7 @@ local function backend_for_family(family, filetype)
 end
 
 function M.registry_default_backend(family)
-  return repl_registry.default_backend_for_family(family) or "slime"
+  return repl_registry.default_backend_for_family(family)
 end
 
 function M.current(bufnr)

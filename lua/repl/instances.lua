@@ -92,13 +92,16 @@ local function watch(state, observation)
   end)
 end
 
+local function observed_state(observation)
+  return observation.family and observation.interpreter_pid and observation.kitty_pid and "confirmed" or "unready"
+end
+
 local function store(state, observation, origin)
   local old = state.records[observation.window_id]
   if old and old.state ~= "dead" and same_process(old, observation) then
     old.title, old.os_title, old.class = observation.title, observation.os_title, observation.class
     if old.state == "uncertain" then
-      old.state = observation.family and observation.interpreter_pid and observation.kitty_pid
-        and "confirmed" or "unready"
+      old.state = observed_state(observation)
     end
     if origin == "own" then
       old.origin = origin
@@ -108,15 +111,26 @@ local function store(state, observation, origin)
   end
   if old then retire(old) end
   observation.members = {}
-  observation.state = observation.family and observation.interpreter_pid and observation.kitty_pid
-    and "confirmed" or "unready"
+  observation.state = observed_state(observation)
   observation.origin = origin
-  observation.backend = "slime"
   observation.bound_at = os.time()
   observation.generation = next_generation()
   state.records[observation.window_id] = observation
   if origin == "own" then watch(state, observation) end
   return observation
+end
+
+local function accept(state, observation, origin)
+  state.revision = state.revision + 1
+  local record = store(state, observation, origin)
+  for index, old in ipairs(state.order) do
+    if old.window_id == record.window_id then
+      state.order[index] = record
+      return record
+    end
+  end
+  state.order[#state.order + 1] = record
+  return record
 end
 
 local function reconcile(state, snapshot)
@@ -143,22 +157,25 @@ end
 
 local function request_listing(address, state, ticket)
   local revision = state.revision
-  discovery.list(address, nil, function(snapshot, err)
+  local query = {}
+  ticket.query = query
+  discovery.list(address, nil, function(snapshot)
+    if ticket.query ~= query then return end
     if state.revision ~= revision then
       request_listing(address, state, ticket)
       return
     end
     reconcile(state, snapshot)
-    state.pending, ticket.done, ticket.err = nil, true, err
+    state.pending, ticket.done = nil, true
     local entry = buffers[vim.api.nvim_get_current_buf()]
     if entry then project(entry) end
   end)
 end
 
-local function refresh(address)
+local function refresh(address, fresh)
   local state = socket_state(address)
-  if state.pending then return state.pending end
-  local ticket = {}
+  if state.pending and not fresh then return state.pending end
+  local ticket = state.pending or {}
   state.pending = ticket
   request_listing(address, state, ticket)
   return ticket
@@ -197,7 +214,7 @@ end
 
 local function inherit(entry)
   local spec = entry.spec
-  if not entry.inherit_allowed or not spec.kitty or spec.backend ~= "slime" or spec.in_lab then return end
+  if not entry.inherit_allowed or not spec.kitty or spec.backend ~= "slime" then return end
   local record = choices[spec.fingerprint]
   if ready(record) and not entry.record then member(entry, record) end
 end
@@ -309,15 +326,26 @@ local function pick(spec, matches, force)
   return matches[vim.fn.inputlist(choices_text)]
 end
 
-local function bind(spec, record)
+local function current_request(spec, intent)
   local entry = buffers[spec.bufnr]
-  if not entry or entry.spec ~= spec or entry.dirty or not ready(record) then return end
+  if entry and entry.spec == spec and not entry.dirty and entry.intent == intent then return entry end
+end
+
+local function begin(spec)
+  local entry = buffers[spec.bufnr]
+  if not entry or not current_request(spec, entry.intent) then return end
+  entry.intent = next_generation()
+  return entry.intent
+end
+
+local function bind(spec, record, intent)
+  local entry = current_request(spec, intent)
+  if not entry or not ready(record) then return end
   if entry.record ~= record then
     member(entry, record)
     focus_state.configure_buffer(spec, record)
     watch(socket_state(record.listen_on), record)
     choices[spec.fingerprint] = record
-    record.fingerprint = spec.fingerprint
     focus_state.register_pair(spec, record)
     project(entry)
     vim.api.nvim_exec_autocmds("User", { pattern = "ReplChanged", modeline = false, data = {
@@ -329,20 +357,31 @@ local function bind(spec, record)
   return record
 end
 
-local function select_record(spec, force)
-  local matches = candidates(spec)
-  if #matches == 0 then
-    local ticket = refresh(spec.listen_on)
-    vim.wait(2100, function() return ticket.done end, 5)
-    matches = candidates(spec)
+local function fresh_candidates(spec, force)
+  if force then
+    local tickets = {}
+    for _, address in ipairs(vim.list_extend(discovery.sockets(spec.listen_on), vim.tbl_keys(sockets))) do
+      if not tickets[address] then tickets[address] = refresh(address, true) end
+    end
+    vim.wait(2100, function()
+      return vim.iter(vim.tbl_values(tickets)):all(function(ticket) return ticket.done end)
+    end, 5)
+    return candidates(spec)
   end
-  return pick(spec, matches, force), #matches > 0
+  local matches = candidates(spec)
+  if #matches > 0 then return matches end
+  local ticket = refresh(spec.listen_on)
+  vim.wait(2100, function() return ticket.done end, 5)
+  return candidates(spec)
 end
 
 function M.bind_existing(spec, force)
   if not spec.listen_on then return end
-  local record = select_record(spec, force)
-  return record and bind(spec, record)
+  local intent = begin(spec)
+  if not intent then return end
+  local matches = fresh_candidates(spec, force)
+  if not current_request(spec, intent) then return end
+  return bind(spec, pick(spec, matches, force), intent)
 end
 
 local function next_title(spec, state)
@@ -355,9 +394,9 @@ local function next_title(spec, state)
   return spec.title .. "-" .. (highest + 1)
 end
 
-function M.initialize(spec)
+local function initialize(spec, intent)
   local address = spec.listen_on
-  if not address then return end
+  if not address or not current_request(spec, intent) then return end
   local state = socket_state(address)
   local request = launches[spec.fingerprint]
   if not request then
@@ -365,27 +404,31 @@ function M.initialize(spec)
     launches[spec.fingerprint] = request
     state.revision = state.revision + 1
     launch.start(spec, next_title(spec, state), function(record, err)
-      if record then
-        local confirmed = store(state, record, "own")
-        if not vim.tbl_contains(state.order, confirmed) then state.order[#state.order + 1] = confirmed end
-        request.record = confirmed
-      end
+      if record then request.record = accept(state, record, "own") end
       request.err, request.done = err, true
       launches[spec.fingerprint] = nil
     end)
   end
   vim.wait(32000, function() return request.done end, 5)
-  return request.record and bind(spec, request.record), request.err
+  return bind(spec, request.record, intent), request.err
+end
+
+function M.initialize(spec)
+  return initialize(spec, begin(spec))
 end
 
 function M.ensure(spec)
+  local entry = buffers[spec.bufnr]
+  if not entry or not current_request(spec, entry.intent) then return end
+  local intent = entry.intent
   local record = M.binding(spec.bufnr)
-  if record then return bind(spec, record) end
+  if record then return bind(spec, record, intent) end
   if not spec.listen_on then return end
-  if launches[spec.fingerprint] then return M.initialize(spec) end
-  local selected, had_candidates = select_record(spec, false)
-  if selected then return bind(spec, selected) end
-  if not had_candidates then return M.initialize(spec) end
+  if launches[spec.fingerprint] then return initialize(spec, intent) end
+  local matches = fresh_candidates(spec)
+  if not current_request(spec, intent) then return end
+  if #matches == 0 then return initialize(spec, intent) end
+  return bind(spec, pick(spec, matches), intent)
 end
 
 function M.failed(record, send_failure)
@@ -396,16 +439,19 @@ function M.failed(record, send_failure)
 end
 
 function M.restart(spec, record)
+  local intent = begin(spec)
+  if not intent then return end
   local state = socket_state(record.listen_on)
-  retire(record)
-  state.revision = state.revision + 1
   local result, failure, done
   launch.restart(spec, record, function(observation, err)
-    if observation then result = store(state, observation, record.origin) end
+    if observation then result = accept(state, observation, record.origin) end
     failure, done = err, true
   end)
   vim.wait(32000, function() return done end, 5)
-  return result and bind(spec, result), failure
+  if result then return bind(spec, result, intent) end
+  local ticket = refresh(record.listen_on, true)
+  vim.wait(2100, function() return ticket.done end, 5)
+  return nil, failure
 end
 
 return M

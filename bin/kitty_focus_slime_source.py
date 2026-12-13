@@ -12,7 +12,7 @@ now = time.time()
 
 sys.path.insert(0, os.path.join(root, "bin"))
 import dl_repl_paths  # noqa: E402  (path set above)
-import dl_kitty  # noqa: E402  (shared layer; see its docstring for what is NOT shared)
+import dl_kitty  # noqa: E402
 import dl_repl_gate  # noqa: E402  (the backend policy, single Python authority)
 
 # Resolver-owned paths, resolved in-process; see mac/kitty-focus-slime-target for
@@ -90,8 +90,6 @@ def kitty_socket_path(listen_on):
 
 
 def send_focus(connection, window_id):
-    # Same escape the Neovim side uses (focus_kitty_child): no_response means
-    # there is nothing to read back on the connection.
     command = "\033P@kitty-cmd" + json.dumps({
         "cmd": "focus-window",
         "no_response": True,

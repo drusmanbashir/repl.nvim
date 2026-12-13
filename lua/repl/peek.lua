@@ -2,6 +2,8 @@ local M = {}
 local instances = require("repl.instances")
 local paths = require("repl.paths")
 local uv = vim.uv
+local ffi = require("ffi")
+ffi.cdef("int getsockopt(int fd, int level, int option, void *value, unsigned int *size);")
 
 local NS = vim.api.nvim_create_namespace("ub_repl_peek")
 local AUGROUP = vim.api.nvim_create_augroup("ub_repl_peek", { clear = true })
@@ -19,13 +21,10 @@ local DEFAULTS = {
   server = true,
 }
 
--- One peek at a time: the in-flight request and what is currently painted.
 local pending = nil
 local painted = nil
 
 vim.api.nvim_set_hl(0, "ReplPeekValue", { link = "DiagnosticVirtualTextInfo", default = true })
-
--- ===== settings =====
 
 local function setting(name)
   local value = vim.g["ub_repl_peek_" .. name]
@@ -67,20 +66,12 @@ function M.toggle_style()
   return M.set_style("toggle")
 end
 
--- ===== probes =====
-
 -- Escape line breaks so the probe is one physical line.
-local function py_literal(text)
-  local escaped = text:gsub("[\\\"]", "\\%0"):gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t")
-  return '"' .. escaped .. '"'
+local function literal(text, quote)
+  local escaped = text:gsub("[\\" .. quote .. "]", "\\%0"):gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t")
+  return quote .. escaped .. quote
 end
 
-local function r_literal(text)
-  local escaped = text:gsub("[\\']", "\\%0"):gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t")
-  return "'" .. escaped .. "'"
-end
-
--- Publish complete answers by renaming the temporary file.
 local PROBES = {}
 
 -- The probe assigns its temporary names in a copy of the user namespace.
@@ -90,15 +81,15 @@ PROBES.python = function(expr, path, limit)
     " r='ok\\n'+repr((" .. expr .. "))",
     "except BaseException as e:",
     " r='err:'+type(e).__name__",
-    "p=__import__('pathlib').Path(" .. py_literal(path .. ".part") .. ")",
+    "p=__import__('pathlib').Path(" .. literal(path .. ".part", '"') .. ")",
     "p.write_text(r[:" .. limit .. "],errors='replace')",
-    "p.rename(" .. py_literal(path) .. ")",
+    "p.rename(" .. literal(path, '"') .. ")",
   }, "\n")
-  return "exec(" .. py_literal(code) .. ",globals(),dict(locals()))"
+  return "exec(" .. literal(code, '"') .. ",globals(),dict(locals()))"
 end
 
 PROBES.r = function(expr, path, limit)
-  local p = r_literal(path)
+  local p = literal(path, "'")
   return table.concat({
     "local({p<-",
     p,
@@ -113,13 +104,10 @@ end
 
 function M.probe(family, expr, path, limit)
   local build = PROBES[family]
-  if not build then
-    return nil
-  end
+  if not build then return nil end
   return build(expr, path, limit or DEFAULTS.max_chars)
 end
 
---- Probe answer -> value, or nil plus the reason it has none.
 function M.parse(data)
   if type(data) ~= "string" or data == "" then
     return nil, "empty"
@@ -130,8 +118,6 @@ function M.parse(data)
   end
   return nil, head
 end
-
--- ===== answer file =====
 
 local seq = 0
 
@@ -161,12 +147,8 @@ local function next_path()
   return string.format("%s/p%d-%d", dir, vim.fn.getpid(), seq)
 end
 
--- ===== painting =====
-
 local function clear()
-  if not painted then
-    return
-  end
+  if not painted then return end
   if painted.win and vim.api.nvim_win_is_valid(painted.win) then
     vim.api.nvim_win_close(painted.win, true)
   end
@@ -257,16 +239,9 @@ local function render(value, anchor)
   end
 end
 
--- ===== the peek itself =====
-
 local function stop_pending()
-  if not pending then
-    return
-  end
-  if not pending.timer:is_closing() then
-    pending.timer:stop()
-    pending.timer:close()
-  end
+  if not pending then return end
+  pending.timer:close()
   pending = nil
 end
 
@@ -282,7 +257,7 @@ local function read_answer(path)
 end
 
 local function deliver(data, anchor)
-  if anchor.valid and not anchor.valid() then return end
+  if not anchor.valid() then return end
   local value, reason = M.parse(data)
   if value == nil then
     -- Silence is the contract: the name is not defined in the REPL yet.
@@ -301,32 +276,24 @@ end
 --- normal and says nothing; the file is swept later if it lands after that.
 local function await(path, anchor)
   local poll = setting("poll_ms")
-  local ticks_left = math.max(1, math.ceil(setting("timeout_ms") / poll))
+  local deadline = uv.hrtime() + setting("timeout_ms") * 1e6
   local timer = uv.new_timer()
-  local request = { timer = timer, path = path }
+  local request = { timer = timer }
   pending = request
 
-  timer:start(poll, poll, function()
+  timer:start(poll, poll, vim.schedule_wrap(function()
+    if pending ~= request then return end
     if uv.fs_stat(path) then
       local data = read_answer(path)
-      vim.schedule(function()
-        if pending ~= request then return end
-        stop_pending()
-        deliver(data, anchor)
-      end)
-      return
+      stop_pending()
+      deliver(data, anchor)
+    elseif uv.hrtime() >= deadline then
+      stop_pending()
+      if vim.g.ub_repl_peek_debug then
+        vim.notify("REPL peek: no answer for " .. anchor.expr, vim.log.levels.WARN)
+      end
     end
-    ticks_left = ticks_left - 1
-    if ticks_left <= 0 then
-      vim.schedule(function()
-        if pending ~= request then return end
-        stop_pending()
-        if vim.g.ub_repl_peek_debug then
-          vim.notify("REPL peek: no answer for " .. anchor.expr, vim.log.levels.WARN)
-        end
-      end)
-    end
-  end)
+  end))
 end
 
 local function expression_under_cursor()
@@ -350,8 +317,6 @@ local function paste_probe(context, expr, anchor)
   return true
 end
 
--- ===== in-REPL server (the quiet route) =====
-
 local function server_socket(context)
   local enabled = setting("server")
   if context.family ~= "python" or enabled == false or enabled == "0" then return end
@@ -360,26 +325,27 @@ local function server_socket(context)
   return stat and stat.type == "socket" and path or nil
 end
 
--- A missing answer permits the same captured target's paste probe.
-local function ask_server(path, expr, on_answer)
+local function peer_pid(pipe)
+  local darwin = uv.os_uname().sysname == "Darwin"
+  -- LOCAL_PEERPID on Darwin; SO_PEERCRED (pid, uid, gid) on Linux.
+  local level, option, words = darwin and 0 or 1, darwin and 2 or 17, darwin and 1 or 3
+  local credentials = ffi.new("int[?]", words)
+  local size = ffi.new("unsigned int[1]", ffi.sizeof(credentials))
+  if ffi.C.getsockopt(pipe:fileno(), level, option, credentials, size) == 0 then
+    return tonumber(credentials[0])
+  end
+end
+
+local function ask_server(path, pid, expr, on_answer)
   local pipe = uv.new_pipe(false)
   local timer = uv.new_timer()
   local chunks = {}
-  local done = false
 
-  local function finish(data)
-    if done then
-      return
-    end
-    done = true
-    if not timer:is_closing() then
-      timer:stop()
-      timer:close()
-    end
-    if not pipe:is_closing() then
-      pipe:close()
-    end
-    on_answer(data)
+  local function finish(data, wrong_peer)
+    if timer:is_closing() then return end
+    timer:close()
+    pipe:close()
+    on_answer(data, wrong_peer)
   end
 
   timer:start(setting("timeout_ms"), 0, function()
@@ -390,6 +356,7 @@ local function ask_server(path, expr, on_answer)
     if err then
       return finish(nil)
     end
+    if pid and peer_pid(pipe) ~= pid then return finish(nil, true) end
     pipe:write(expr .. "\n")
     pipe:read_start(function(read_err, chunk)
       if read_err then
@@ -469,9 +436,11 @@ function M.peek(opts)
 
   local socket = server_socket(context)
   if socket then
-    ask_server(socket, expr, function(data)
+    ask_server(socket, target and target.interpreter_pid, expr, function(data, wrong_peer)
       vim.schedule(function()
-        if data and data ~= "" then
+        if wrong_peer then
+          if anchor.valid() then instances.failed(target, true) end
+        elseif data and data ~= "" then
           deliver(data, anchor)
         else
           paste_probe(context, expr, anchor)
@@ -492,20 +461,9 @@ function M.peek_visual()
 end
 
 M._test = {
-  probes = PROBES,
-  ask_server = function(path, expr, on_answer)
-    return ask_server(path, expr, on_answer)
-  end,
-  server_socket = function(context)
-    return server_socket(context)
-  end,
-  py_literal = py_literal,
-  r_literal = r_literal,
-  -- The answer half, so the async + paint path can be gated without a REPL:
-  -- the test writes the answer file the REPL would have written.
-  await = function(path, anchor)
-    return await(path, anchor)
-  end,
+  ask_server = ask_server,
+  server_socket = server_socket,
+  await = await,
   pending = function()
     return pending
   end,

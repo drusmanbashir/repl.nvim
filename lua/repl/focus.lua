@@ -162,7 +162,6 @@ local HANDLERS = {
 --- Resolve, then act. The `<M-h>` keymap is this call and nothing else.
 ---@param bufnr integer|nil
 ---@return boolean focused
----@return { dest: ReplFocusDest, reason: string } route
 function M.focus(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   local route = M.resolve(bufnr)

@@ -55,7 +55,7 @@ end
 function M.claim_route(target)
   local platform = tonumber(target.platform_window_id)
   local child = tonumber(target.window_id)
-  if target.backend ~= "slime" or not platform or not child then return false end
+  if not platform or not child then return false end
   return claim(string.format("%d.%d", platform, child), { family = target.family })
 end
 
@@ -115,7 +115,6 @@ end
 function M.configure_buffer(spec, record)
   if spec.kitty then
     vim.b[spec.bufnr].slime_config = record and {
-      family = spec.family,
       listen_on = record.listen_on,
       window_id = record.window_id,
     } or nil

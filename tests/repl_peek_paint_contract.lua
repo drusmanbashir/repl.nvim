@@ -45,7 +45,7 @@ end
 --- The answer file lands while the poll is running, as it does in production.
 local function peek_answer(buf, expr, text)
   local path = vim.fn.tempname() .. "-peek"
-  peek._test.await(path, { buf = buf, row = 0, expr = expr })
+  peek._test.await(path, { buf = buf, row = 0, expr = expr, valid = function() return true end })
   vim.defer_fn(function()
     if text then
       answer(path, text)
