@@ -71,10 +71,6 @@ local function context_root(bufnr)
   return nil
 end
 
-function M.context_root(bufnr)
-  return context_root(bufnr)
-end
-
 local function load_config()
   if cache.config then
     return cache.config
@@ -106,12 +102,7 @@ local function write_config(cfg)
   vim.fn.writefile(lines, path)
 end
 
--- nvim/configs/repl-python-envs.json is written with Sinclair's absolute paths. Rather
--- than fork a second Mac config (two sources of truth for which conda env a
--- project uses), translate the code-root prefix to this host's. Exact no-op on
--- Sinclair, where the two roots are the same string -- and without it every Mac
--- buffer fell through to default_env, so `{env}-repl` titles collapsed to
--- `dl-repl` and the env filter could never tell an agent REPL from a dl one.
+-- Translate configured Sinclair project paths to this host's code root.
 local CONFIG_CODE_ROOT = "/home/ub/code"
 
 local function local_code_root()
@@ -186,13 +177,7 @@ local function configured_env_name(root)
   return FALLBACK_ENV
 end
 
---- The conda env EXPLICITLY mapped to a file path, or nil when nothing matches.
----
---- `resolve` folds "unmapped" into `default_env`, which a caller holding no
---- source buffer (the DAP sidecar) cannot tell from a real mapping; it also
---- refuses to answer at all when the env's python is missing. This accessor
---- answers the mapping question only, so the caller can decide between falling
---- back and refusing.
+-- Explicit project mapping for callers without a source buffer.
 function M.env_for_path(path)
   if type(path) ~= "string" or path == "" then
     return nil
@@ -214,15 +199,14 @@ function M.env_for_path(path)
   }
 end
 
-function M.resolve(root)
-  root = root or context_root(0)
+local function resolve(root, env_name)
   if not root then
     return nil
   end
-  if cache[root] then
-    return cache[root]
+  local key = root .. "\n" .. env_name
+  if cache[key] then
+    return cache[key]
   end
-  local env_name = configured_env_name(root)
   local base = conda_base()
   if not base then
     return nil
@@ -245,12 +229,23 @@ function M.resolve(root)
     ipython = ipython,
     root = root,
   }
-  cache[root] = resolved
+  cache[key] = resolved
   return resolved
 end
 
+function M.resolve(root)
+  if not root then return M.resolve_for_buffer(0) end
+  return resolve(root, configured_env_name(root))
+end
+
+function M.buffer_env_name(bufnr, root)
+  local path = vim.api.nvim_buf_get_name(bufnr or 0)
+  return configured_env_name(path ~= "" and path or root or context_root(bufnr))
+end
+
 function M.resolve_for_buffer(bufnr)
-  return M.resolve(context_root(bufnr))
+  local root = context_root(bufnr)
+  return resolve(root, M.buffer_env_name(bufnr, root))
 end
 
 function M.python_path(root)
@@ -270,11 +265,7 @@ function M.ipython_cmd(root)
 end
 
 function M.env_name(root)
-  root = root or context_root(0)
-  if not root then
-    return FALLBACK_ENV
-  end
-  return configured_env_name(root)
+  return root and configured_env_name(root) or M.buffer_env_name(0)
 end
 
 function M.repl_title_base(root)
@@ -389,6 +380,7 @@ end
 
 function M.reload()
   cache = {}
+  vim.api.nvim_exec_autocmds("User", { pattern = "ReplSpecInvalidated", modeline = false })
 end
 
 return M

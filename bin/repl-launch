@@ -2,6 +2,32 @@
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ "${1:-}" == --watch-process ]]; then
+  watcher_python=python3
+  [[ "$(uname -s)" != Linux ]] || watcher_python=/usr/bin/python3
+  exec "$watcher_python" - "$2" <<'PYTHON'
+import os
+import select
+import sys
+
+pid = int(sys.argv[1])
+try:
+    if sys.platform == "darwin":
+        with select.kqueue() as queue:
+            event = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD,
+                                  fflags=select.KQ_NOTE_EXIT)
+            queue.control([event], 1)
+    else:
+        fd = os.pidfd_open(pid)
+        poll = select.poll()
+        poll.register(fd, select.POLLIN)
+        poll.poll()
+        os.close(fd)
+except ProcessLookupError:
+    pass
+PYTHON
+fi
+
 kitty="${NVIM_SLIME_KITTY_BIN:-${KITTY_BIN:-kitty}}"
 socket="${DL_REPL_SOCKET:-${DL_REPL_SOCKET_RESOLVED:-}}"
 if [ -z "$socket" ]; then
@@ -156,13 +182,40 @@ place_new_window() {
   fi
 }
 
+# An existing title is a valid result only when it identifies one Kitty child.
+exact_child() {
+  local tree="$1" cold="${2:-0}"
+  python3 -c '
+import json, sys
+
+title = sys.argv[1]
+cold = sys.argv[2] == "1"
+tree = json.load(sys.stdin)
+ids = [
+    child["id"]
+    for window in tree
+    for tab in window["tabs"]
+    for child in tab["windows"]
+    if child["title"] == title or (cold and window["wm_name"] == title)
+]
+if len(ids) == 1:
+    print(ids[0])
+elif ids:
+    raise SystemExit(2)
+' "$title" "$cold" <<<"$tree"
+}
+
 if { [[ "$socket" != unix:/* ]] || [[ -S "${socket#unix:}" ]]; } &&
-   "$kitty" @ --to "$socket" ls >/dev/null 2>&1; then
-  existing="$("$kitty" @ --to "$socket" ls --match "title:^${title}$" 2>/dev/null || true)"
-  if [[ "${existing//[[:space:]]/}" == '[{'* ]]; then
+   existing="$("$kitty" @ --to "$socket" ls 2>/dev/null)"; then
+  if ! wid="$(exact_child "$existing")"; then
+    printf 'repl-launch: cannot resolve one Kitty child for %s\n' "$title" >&2
+    exit 1
+  fi
+  if [[ -n "$wid" ]]; then
     if [ "$no_focus" != "1" ]; then
-      "$kitty" @ --to "$socket" focus-window --match "title:^${title}$"
+      "$kitty" @ --to "$socket" focus-window --match "id:$wid"
     fi
+    printf '%s\n' "$wid"
     exit 0
   fi
   wid="$("$kitty" @ --to "$socket" launch --type=os-window \
@@ -179,5 +232,21 @@ if [ "$(uname -s)" != "Darwin" ]; then
   cold_args+=(--class "$class" --name "$title")
 fi
 "$kitty" "${cold_args[@]}" "${BASH:-bash}" -lc "export KITTY_SHELL_INTEGRATION=no-title; $start_command"
-restore_focus
-place_new_window ""
+for ((attempt=0; attempt<100; attempt++)); do
+  if { [[ "$socket" != unix:/* ]] || [[ -S "${socket#unix:}" ]]; } &&
+     tree="$("$kitty" @ --to "$socket" ls 2>/dev/null)"; then
+    if ! wid="$(exact_child "$tree" 1)"; then
+      printf 'repl-launch: cannot resolve one Kitty child for %s\n' "$title" >&2
+      exit 1
+    fi
+    if [[ -n "$wid" ]]; then
+      printf '%s\n' "$wid"
+      restore_focus "$wid"
+      place_new_window "$wid"
+      exit 0
+    fi
+  fi
+  sleep 0.05
+done
+printf 'repl-launch: Kitty never reported a child for %s\n' "$title" >&2
+exit 1

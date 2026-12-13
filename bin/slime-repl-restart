@@ -515,7 +515,6 @@ def main():
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("start-ipython")
     sub.add_parser("print-env-name")
-    sub.add_parser("print-title-base")
     print_title = sub.add_parser("print-window-title")
     print_title.add_argument("number", type=int)
     tmux = sub.add_parser("tmux")
@@ -530,9 +529,6 @@ def main():
             raise SystemExit(start_ipython())
         if args.cmd == "print-env-name":
             print(resolve_env_name())
-            return
-        if args.cmd == "print-title-base":
-            print(resolve_title_base())
             return
         if args.cmd == "print-window-title":
             print(resolve_window_title(args.number))

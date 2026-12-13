@@ -1,24 +1,9 @@
 local M = {}
 local kitty_rpc = require("repl.kitty_rpc")
 local uv = vim.uv
-local active_slime_kitty_target = nil
+local instances = require("repl.instances")
+local policy = require("repl.backend")
 
-vim.api.nvim_create_autocmd("User", {
-  pattern = "ReplChanged",
-  callback = function(args)
-    local data = args.data or {}
-    if data.backend == "slime" and data.target == "kitty" and data.family == "python" then
-      active_slime_kitty_target = {
-        listen_on = data.listen_on,
-        window_id = tonumber(data.window_id),
-      }
-    elseif data.backend ~= "slime" or data.family == "python" then
-      active_slime_kitty_target = nil
-    end
-  end,
-})
-
--- ===== utils =====
 local function strip_ansi(s) return (s:gsub("\27%[[0-9;]*m", "")) end
 local function fs_exists(p) return p and uv.fs_stat(p) ~= nil end
 local function expand_home(p) if p and p:sub(1,2) == "~/" then return vim.fn.expand("~") .. p:sub(2) end return p end
@@ -36,100 +21,27 @@ local function resolve_path(path)
   return path
 end
 
-local function current_backend()
-  local ok, repl_backend = pcall(require, "repl")
-  if ok and type(repl_backend.current) == "function" then
-    return repl_backend.current()
-  end
-  return "slime"
-end
-
-local function tmux_repl_target()
-  return vim.g.slime_tmux_repl_target or vim.env.NVIM_SLIME_TMUX_REPL_TARGET or "dlmain:1"
-end
-
 local function capture_tmux_repl_lines()
   if vim.fn.executable("tmux") ~= 1 then return nil end
-  local function ipython_pane(target)
-    local lines = vim.fn.systemlist({ "tmux", "list-panes", "-t", target, "-F", "#{pane_id}\t#{pane_current_command}\t#{pane_start_command}" })
-    for _, line in ipairs(lines) do
-      local pane, cmd, start = line:match("^([^\t]+)\t([^\t]*)\t(.*)$")
-      start = start or ""
-      if cmd == "ipython" or start:match("/ipython\\") or start:match('/ipython["%s]') or start:match("/ipython$") then return pane end
-    end
-  end
-
-  local pane = ipython_pane(tmux_repl_target()) or ipython_pane(":repl")
-  if not pane then return nil end
+  local pane, cmd, start = require("repl.slime").tmux_repl_pane()
+  if not pane or not require("repl.slime").is_ipython_pane(cmd .. " " .. start) then return nil end
   local lines = vim.fn.systemlist({ "tmux", "capture-pane", "-t", pane, "-p", "-S", "-5000" })
   if vim.v.shell_error == 0 and #lines > 0 then return lines end
-  return nil
-end
-
---- Bound slime kitty pair only (active / family g: / env / buffer). No KITTY_LISTEN_ON —
---- that is the editor socket and must not mix with a post-discover window_id.
-local function slime_kitty_bind_pair(family)
-  local slime_config = vim.b.slime_config or {}
-  local target = active_slime_kitty_target or {}
-  local listen_on = target.listen_on
-    or vim.g["ub_slime_kitty_listen_on_" .. family]
-    or vim.env.NVIM_SLIME_KITTY_LISTEN_ON
-    or slime_config.listen_on
-  local window_id = tonumber(
-    target.window_id
-      or vim.g["ub_slime_kitty_window_id_" .. family]
-      or vim.env.NVIM_SLIME_KITTY_WINDOW_ID
-      or slime_config.window_id
-      or ""
-  )
-  return listen_on, window_id
 end
 
 local function capture_kitty_repl_lines()
-  local family = (function()
-    local ok, repl_backend = pcall(require, "repl")
-    if ok and type(repl_backend.family_for_filetype) == "function" then
-      return repl_backend.family_for_filetype(vim.bo.filetype or "")
-    end
-    return "python"
-  end)()
-
-  local listen_on, window_id = slime_kitty_bind_pair(family)
-  if not window_id then
-    -- Discover-only: bind existing env-matching REPL. Never launch / type start_command.
-    local ok, repl_backend = pcall(require, "repl")
-    if ok and type(repl_backend.discover_slime_target) == "function" then
-      pcall(repl_backend.discover_slime_target)
-    end
-    listen_on, window_id = slime_kitty_bind_pair(family)
+  local record = instances.binding() or instances.bind_existing(instances.spec())
+  if not record then
+    error("Cannot jump from slime kitty traceback: select an existing Slime Kitty target first.")
   end
-
-  if not listen_on or listen_on == "" then
-    error("Cannot jump from slime kitty traceback: missing kitty listen socket. Select a slime kitty target first.")
-  end
-  if not window_id then
-    error("Cannot jump from slime kitty traceback: missing slime kitty window id. Select a slime kitty target first.")
-  end
-
-  local text, err = kitty_rpc.get_text(listen_on, window_id, "all")
-  if not text then
-    error(("Cannot jump from slime kitty traceback: kitty get-text failed for window id %s on %s: %s"):format(window_id, listen_on, err))
-  end
-  if text == "" then
-    error(("Cannot jump from slime kitty traceback: kitty window id %s on %s returned no text."):format(window_id, listen_on))
+  local text, err = kitty_rpc.get_text(record.listen_on, record.window_id, "all")
+  if not text or text == "" then
+    error(("Cannot read Kitty output for child %s on %s: %s"):format(
+      record.window_id, record.listen_on, err or "no output"))
   end
   return vim.split(text, "\n", { plain = true })
 end
 
-local function in_tmux()
-  local ok, repl_backend = pcall(require, "repl")
-  if ok and type(repl_backend.tmux_enabled) == "function" then
-    return repl_backend.tmux_enabled()
-  end
-  return vim.env.TMUX ~= nil and vim.env.TMUX ~= ""
-end
-
--- ===== parsing =====
 local function is_valid_source_file(path)
   if not path then return false end
   if path:match("^Cell%s+In%[") or path:match("^%d%d:%d%d$") then return false end
@@ -203,7 +115,6 @@ local function parse_cell_frame_with_snippet(lines, i)
   return { lnum = n, func = func, snippet = snippet, cell_id = cell_id }
 end
 
--- ===== REPL output source (tmux when attached, otherwise native buffers) =====
 local function capture_window_repl_lines()
   local wins = vim.api.nvim_tabpage_list_wins(0)
   local iron = nil
@@ -215,7 +126,11 @@ local function capture_window_repl_lines()
       local name = vim.api.nvim_buf_get_name(b)
       if name:match("^iron://") then iron = b end
       local lines = vim.api.nvim_buf_get_lines(b, 0, -1, false)
-      local m=0; for _,l in ipairs(lines) do local p,n = parse_file_frame(l); if p and n and fs_exists(p) then m=m+1 end end
+      local m = 0
+      for _, line in ipairs(lines) do
+        local path, lnum = parse_file_frame(line)
+        if path and lnum and fs_exists(path) then m = m + 1 end
+      end
       local row = vim.api.nvim_win_get_position(w)[1]
       if m > best.matches or (m==best.matches and row < best.row) then best={buf=b,row=row,matches=m} end
       ::cont::
@@ -238,29 +153,23 @@ local function capture_window_repl_lines()
 end
 
 local function find_best_repl_source()
-  local backend = current_backend()
+  local backend = policy.current()
 
   if backend == "slime" then
     local target = vim.g.slime_target or vim.env.NVIM_SLIME_TARGET or "tmux"
     if target == "kitty" then
       return capture_kitty_repl_lines()
     end
-    if in_tmux() then
+    if policy.tmux_enabled() then
       return capture_tmux_repl_lines() or capture_window_repl_lines()
     end
     return capture_window_repl_lines()
   end
 
-  return capture_window_repl_lines() or (in_tmux() and capture_tmux_repl_lines() or nil)
+  return capture_window_repl_lines() or (policy.tmux_enabled() and capture_tmux_repl_lines() or nil)
 end
 
--- ===== newest error =====
--- An error is an error: whatever its form (Traceback, caret SyntaxError,
--- frameless UsageError), only the newest one in scrollback is ever used.
--- Scanning up, the first footer or Traceback header met belongs to it. A footer
--- block starts at its header, else at its first frame line, bounded by the
--- previous prompt or footer. A header met first means an unrecognised footer:
--- the block runs to the next prompt.
+-- Use the newest error block, bounded by prompts or older errors.
 local function is_frame_line(s)
   s = strip_ansi(s)
   return s:match("^%s*File%s") ~= nil or s:match("Cell%s+In%[%d+%],%s*line%s+%d+") ~= nil
@@ -315,7 +224,6 @@ local function newest_error_frames(lines)
   return out
 end
 
--- ===== find exact line for cell frames =====
 -- Scratch under `if __name__ == "__main__":` is excluded from snippet scans.
 local function main_guard_line(lines)
   for i, l in ipairs(lines) do
@@ -503,7 +411,6 @@ local function find_cell_line_in_current_buffer(func_name, snippet)
   return def_ln
 end
 
--- ===== cell-frame offset (whole buffer, including under __main__) =====
 local function find_all_snippet_lines(lines, snippet)
   if not snippet or snippet == "" then return {} end
   local norm = normalize_ws(snippet)
@@ -580,7 +487,6 @@ local function annotate_cell_offsets(matches)
   end
 end
 
--- ===== jump helpers =====
 local function jump_same_file(lnum)
   lnum = math.max(1, tonumber(lnum) or 1)
   local win = vim.api.nvim_get_current_win()
@@ -642,7 +548,6 @@ local function choose_nth(matches, from_top, n)
   return from_top and matches[n + 1] or matches[#matches - n]
 end
 
--- ===== postfix count reader (supports \jj / \JJ and \j[n] / \J[n]; 0-based) =====
 local function read_postfix_count(confirm_char)
   -- Blocks for ONE key; then greedily eats queued digits.
   -- Confirm char (\jj / \JJ) is alias for index 0.
@@ -668,27 +573,30 @@ local function read_postfix_count(confirm_char)
   return tonumber(num) or 0
 end
 
--- ===== commands =====
-function M.jump_from_bottom_with_prompt()
-  local lines = find_best_repl_source(); if not lines then vim.notify("No REPL/output window found.", vim.log.levels.WARN); return end
-  local matches = newest_error_frames(lines); if #matches == 0 then vim.notify("No valid file/cell frames.", vim.log.levels.WARN); return end
+local function jump_with_prompt(key, from_top)
+  local lines = find_best_repl_source()
+  if not lines then
+    vim.notify("No REPL/output window found.", vim.log.levels.WARN)
+    return
+  end
+  local matches = newest_error_frames(lines)
+  if #matches == 0 then
+    vim.notify("No valid file/cell frames.", vim.log.levels.WARN)
+    return
+  end
   annotate_cell_offsets(matches)
-  local n = read_postfix_count("j")
-  local m = choose_nth(matches, false, n); jump_to(m)
+  jump_to(choose_nth(matches, from_top, read_postfix_count(key)))
+end
+
+function M.jump_from_bottom_with_prompt()
+  jump_with_prompt("j", false)
 end
 
 function M.jump_from_top_with_prompt()
-  local lines = find_best_repl_source(); if not lines then vim.notify("No REPL/output window found.", vim.log.levels.WARN); return end
-  local matches = newest_error_frames(lines); if #matches == 0 then vim.notify("No valid file/cell frames.", vim.log.levels.WARN); return end
-  annotate_cell_offsets(matches)
-  local n = read_postfix_count("J")
-  local m = choose_nth(matches, true, n); jump_to(m)
+  jump_with_prompt("J", true)
 end
 
--- ===== last traceback text (Yana \aP / \aN) =====
 --- Slice last Traceback..Error block from already-captured REPL lines.
---- @return string|nil text
---- @return string|nil err
 function M.last_traceback_from_lines(lines)
   if not lines or #lines == 0 then
     return nil, "No REPL/output window found."
@@ -705,8 +613,6 @@ function M.last_traceback_from_lines(lines)
 end
 
 --- Capture sister REPL scrollback and return the last traceback block.
---- @return string|nil text
---- @return string|nil err
 function M.last_traceback_text()
   local ok, lines = pcall(find_best_repl_source)
   if not ok then
@@ -716,8 +622,6 @@ function M.last_traceback_text()
 end
 
 --- Slice the last n REPL lines (from the bottom) from already-captured lines.
---- @return string|nil text
---- @return string|nil err
 function M.last_repl_tail_from_lines(lines, n)
   if not lines or #lines == 0 then
     return nil, "No REPL/output window found."
@@ -744,8 +648,6 @@ function M.last_repl_tail_from_lines(lines, n)
 end
 
 --- Capture sister REPL scrollback and return the last n lines from the bottom.
---- @return string|nil text
---- @return string|nil err
 function M.last_repl_tail_text(n)
   local ok, lines = pcall(find_best_repl_source)
   if not ok then
@@ -758,7 +660,9 @@ end
 function M._list()
   local lines = find_best_repl_source(); if not lines then print("no REPL"); return end
   local m = newest_error_frames(lines); print("#matches:", #m)
-  for i,x in ipairs(m) do print(i, (x.path or "<current>")..":"..x.lnum, x.kind or "", x.func or "", x.snippet or "") end
+  for i, x in ipairs(m) do
+    print(i, (x.path or "<current>") .. ":" .. x.lnum, x.kind or "", x.func or "", x.snippet or "")
+  end
 end
 
 return M

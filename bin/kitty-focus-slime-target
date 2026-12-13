@@ -12,32 +12,72 @@ import dl_kitty
 import dl_repl_paths
 
 
+def process_start(pid):
+    if pid <= 0:
+        return None
+    if sys.platform == "darwin":
+        result = subprocess.run(["ps", "-p", str(pid), "-o", "state=", "-o", "lstart="],
+                                capture_output=True, text=True, timeout=1)
+        state, _, start = result.stdout.strip().partition(" ")
+        return start.strip() if result.returncode == 0 and not state.startswith("Z") else None
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except FileNotFoundError:
+        return None
+    return int(fields[19]) if fields[0] != "Z" else None
+
+
+def displace(registry, key):
+    old = registry["_pairs"].pop(key)
+    del registry["_by_source"][dl_kitty.window_key(old["source"])]
+    del registry["_by_target"][dl_kitty.window_key(old["target"])]
+    if registry.get(old["family"]) == old:
+        del registry[old["family"]]
+
+
 def register_pair(entry):
-    source_key = dl_kitty.window_key(entry["source"])
+    source = entry["source"]
+    source_key = dl_kitty.window_key(source)
     target_key = dl_kitty.window_key(entry["target"])
     if not source_key or not target_key:
         return
+    pid = int(source["nvim_pid"])
+    start = source.get("nvim_start_time")
+    # An editor invoking the helper directly is identified by its parent PID.
+    # Delayed intents carry the start value captured when they were submitted.
+    if start is None and pid == os.getppid():
+        start = process_start(pid)
+    if start is None:
+        return
+    source["nvim_start_time"] = start
+    intent = [int(entry["intent_ns"]), pid]
     path = Path(dl_repl_paths.registry_file())
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(path.suffix + ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if process_start(pid) != start:
+            return
         registry = dl_kitty.load_registry(path)
-        pairs = registry["_pairs"]
-        by_source = registry["_by_source"]
-        by_target = registry["_by_target"]
-        for key in {by_source.get(source_key), by_target.get(target_key)}:
-            old = pairs.pop(key, None)
-            if old:
-                for index, side in ((by_source, "source"), (by_target, "target")):
-                    identity = dl_kitty.window_key(old[side])
-                    if index.get(identity) == key:
-                        del index[identity]
-                if registry.get(old["family"]) == old:
-                    del registry[old["family"]]
-        key = f"{source_key}=>{target_key}"
-        entry["updated_at"] = int(time.time())
-        pairs[key] = registry[entry["family"]] = entry
-        by_source[source_key] = by_target[target_key] = key
+        displaced = set()
+        wins = 0
+        # An intent can supersede one endpoint even when the other has moved on.
+        for side, identity in (("source", source_key), ("target", target_key)):
+            watermark = registry.setdefault("_intent_by_" + side, {})
+            if intent > watermark.get(identity, []):
+                watermark[identity] = intent
+                key = registry["_by_" + side].get(identity)
+                if key:
+                    displaced.add(key)
+                wins += 1
+        if not wins:
+            return
+        for key in displaced:
+            displace(registry, key)
+        if wins == 2:
+            key = f"{source_key}=>{target_key}"
+            entry["updated_at"] = int(time.time())
+            registry["_pairs"][key] = registry[entry["family"]] = entry
+            registry["_by_source"][source_key] = registry["_by_target"][target_key] = key
         registry["_version"] = 2
         temporary = path.with_suffix(path.suffix + f".{os.getpid()}")
         temporary.write_text(json.dumps(registry) + "\n")
@@ -46,6 +86,8 @@ def register_pair(entry):
 
 def focus_editor_target(state):
     source = state.get("source", {})
+    if not isinstance(source, dict):
+        return False
     server = source.get("nvim_server")
     if not server or state.get("backend") == "iron":
         return False
@@ -54,7 +96,7 @@ def focus_editor_target(state):
         return False
     pid, buffer = int(source["nvim_pid"]), int(source["buffer_id"])
     expr = (f"getpid() == {pid} && bufnr() == {buffer} && "
-            """luaeval('require("repl.focus_route").focus()')""")
+            """luaeval('require("repl.focus").focus()')""")
     result = subprocess.run(["nvim", "--server", server, "--remote-expr", expr],
                             capture_output=True, text=True, timeout=2)
     return result.returncode == 0 and result.stdout.strip() == "1"
@@ -67,18 +109,7 @@ if __name__ == "__main__":
         path = sys.argv[1] if len(sys.argv) > 1 else dl_repl_paths.state_file()
         try:
             state = dl_kitty.load_json(path)
-            if os.environ.get("DL_FOCUS_SLIME_NO_FOCUS", "") not in ("", "0"):
-                # Editors started before --register publish both identities in this file.
-                if state.get("sender_listen_on") and state.get("listen_on") and state.get("window_id"):
-                    register_pair({
-                        "family": state["family"],
-                        "source": {"listen_on": state["sender_listen_on"], "window_id": state["sender_window_id"],
-                                   "platform_window_id": state.get("sender_platform_window_id")},
-                        "target": {key: state.get(key) for key in ("family", "listen_on", "platform_window_id", "window_id")},
-                    })
-                handled = True
-            else:
-                handled = focus_editor_target(state)
-        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+            handled = isinstance(state, dict) and focus_editor_target(state)
+        except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
             handled = False
         sys.exit(0 if handled else 5)

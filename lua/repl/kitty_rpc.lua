@@ -49,12 +49,12 @@ local function exchange(listen_on, frames, expect_reply, callback)
   end
 
   local chunks, bytes, finished = {}, 0, false
-  local function finish(data, err)
+  local function finish(data, err, before_delivery)
     if finished then return end
     finished = true
     timer:close()
     pipe:close()
-    callback(data, err)
+    callback(data, err, before_delivery)
   end
 
   local function read(err, chunk)
@@ -78,7 +78,7 @@ local function exchange(listen_on, frames, expect_reply, callback)
   local function connected(err)
     if finished then return end
     if err then
-      finish(nil, err)
+      finish(nil, err, true)
       return
     end
     if expect_reply then
@@ -88,8 +88,8 @@ local function exchange(listen_on, frames, expect_reply, callback)
         return
       end
     end
-    local write, write_error = pipe:write(frames, function(err)
-      if err or not expect_reply then finish(not err or nil, err) end
+    local write, write_error = pipe:write(frames, function(write_failure)
+      if write_failure or not expect_reply then finish(not write_failure or nil, write_failure) end
     end)
     if not write then finish(nil, write_error) end
   end
@@ -102,15 +102,15 @@ local function exchange(listen_on, frames, expect_reply, callback)
     return
   end
   local connecting, connect_error = pipe:connect2(path, { no_truncate = true }, connected)
-  if not connecting then finish(nil, connect_error) end
+  if not connecting then finish(nil, connect_error, true) end
   return finish
 end
 
 local function await(listen_on, frames, expect_reply)
   assert(not vim.in_fast_event(), "Kitty RPC requires the editor event loop")
-  local finished, data, failure
-  local finish = exchange(listen_on, frames, expect_reply, function(reply, err)
-    finished, data, failure = true, reply, err
+  local finished, data, failure, before_delivery
+  local finish = exchange(listen_on, frames, expect_reply, function(reply, err, refused)
+    finished, data, failure, before_delivery = true, reply, err, refused
   end)
   if not finished then
     local ok, reason = vim.wait(timeout_ms, function() return finished end, timeout_ms, true)
@@ -118,7 +118,7 @@ local function await(listen_on, frames, expect_reply)
       finish(nil, reason == -2 and "Kitty request interrupted" or "timed out on " .. listen_on)
     end
   end
-  return data, failure
+  return data, failure, before_delivery
 end
 
 function M.request(listen_on, command, payload)
@@ -129,8 +129,8 @@ function M.request_pair(listen_on, first, second)
   return await(listen_on, { frame(first[1], first[2], true), frame(second[1], second[2], false) }, true)
 end
 
-function M.send_async(listen_on, command, payload, callback)
-  exchange(listen_on, frame(command, payload, true), false, vim.schedule_wrap(callback))
+function M.request_async(listen_on, command, payload, callback)
+  exchange(listen_on, frame(command, payload, false), true, vim.schedule_wrap(callback))
 end
 
 function M.get_text(listen_on, window_id, extent)

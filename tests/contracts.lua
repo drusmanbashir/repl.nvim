@@ -16,9 +16,10 @@ local lines = { "if __name__ == '__main__':", "", "    x = 4", "# keep this comm
 local text = table.concat(lines, "\n")
 assert(formatter.ipython_text(text, "contract-target", true, false):find("# keep this comment", 1, true))
 local router = require("repl.router")
+local adapter = "python"
 package.loaded["dap-sidecar.host.sidecar"] = {
   session_live = function() return true end,
-  session_adapter_type = function() return "python" end,
+  session_adapter_type = function() return adapter end,
 }
 local b = vim.api.nvim_create_buf(true, false)
 vim.api.nvim_buf_set_name(b, "/contract/managed.ipynb")
@@ -29,9 +30,21 @@ local source = vim.api.nvim_create_buf(true, false)
 vim.api.nvim_buf_set_name(source, "/contract/ordinary.py")
 vim.bo[source].filetype = "python"
 assert(router.resolve({ bufnr = source, family = "python" }) == "dap", "ordinary source lost matching DAP route")
+local lua_source = vim.api.nvim_create_buf(true, false)
+vim.api.nvim_buf_set_name(lua_source, "/contract/ordinary.lua")
+vim.bo[lua_source].filetype = "lua"
+local lua_context = { bufnr = lua_source, family = "lua", backend = "slime" }
+local python_context = { bufnr = source, family = "python", backend = "slime" }
+assert(router.resolve(lua_context) == "slime", "Python sidecar took Lua source")
+adapter = "nlua"
+assert(router.resolve(lua_context) == "dap", "Lua source lost matching DAP route")
+assert(router.resolve(python_context) == "slime", "Lua sidecar took Python source")
+adapter = nil
+assert(router.resolve(python_context) == "slime", "unknown sidecar adapter took Python source")
+assert(router.resolve(lua_context) == "slime", "unknown sidecar adapter took Lua source")
 local command = "systemd-run --user --scope -p MemoryMax=100G -p MemorySwapMax=0 ipython"
 require("repl.config").setup({ languages = { python = { command = command } } })
-local spec = require("repl.specs").slime_kitty_spec("python")
+local spec = require("repl.specs").resolve("python")
 assert(spec.start_command:find(command, 1, true), "custom command was dropped")
 assert(spec.start_command:find("start-ipython", 1, true), "custom command bypassed inspection setup")
 print("PASS standalone module, configuration, source, notebook/DAP and command contracts")

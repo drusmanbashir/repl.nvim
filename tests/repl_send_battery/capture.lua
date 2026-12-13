@@ -6,7 +6,7 @@
 -- route stops at the Kitty remote-control socket, served by fake_kitty.py
 -- (--battery-serve), which records each send-text call's bytes.
 --
--- Arranged, not exercised: the REPL binding is pre-set (b:slime_config naming a
+-- Arranged, not exercised: the REPL is bound before sending (the fake tree supplies a
 -- fake window) so no window discovery or launch runs. Keys are fed through the
 -- mapping table, not typed in a terminal: key delivery is out of scope here.
 --
@@ -89,9 +89,8 @@ local function settle_sends(before)
 end
 
 local function bind_fake_repl()
-  -- Pre-bound REPL: the window the binding names exists in the fake tree and
-  -- carries the env title, so ensure_kitty_repl_window takes its bound path.
-  local spec = require("repl.specs").slime_kitty_spec("python")
+  -- Bind through the public association path before timing the payload.
+  local spec = require("repl.specs").resolve("python")
   local tree = {
     {
       id = 1,
@@ -101,7 +100,10 @@ local function bind_fake_repl()
       tabs = {
         {
           title = spec.title .. "-1",
-          windows = { { id = 7, title = spec.title .. "-1", pid = 1, foreground_processes = {} } },
+          windows = { {
+            id = 7, title = spec.title .. "-1", pid = 1, created_at = 1,
+            env = { KITTY_PID = "2" }, cmdline = { "ipython" }, foreground_processes = {},
+          } },
         },
       },
     },
@@ -110,7 +112,8 @@ local function bind_fake_repl()
   fh:write(vim.json.encode(tree))
   fh:close()
   start_fake_socket(spec.listen_on)
-  vim.b.slime_config = { family = "python", window_id = 7, listen_on = spec.listen_on }
+  local inventory = require("repl.instances")
+  assert(inventory.bind_existing(inventory.spec()), "capture.lua: fake Kitty target was not bound")
   manifest.binding = { title = spec.title, listen_on = spec.listen_on }
 end
 

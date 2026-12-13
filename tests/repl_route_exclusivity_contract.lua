@@ -6,7 +6,7 @@
 -- No REPL, no Lab, no kitty: `neopyter.jupyter` and the slime config are
 -- stubbed, so the rows are about the routing decision and the dispatch.
 --
--- nvim --headless -n -i NONE -u NONE -l tests/repl_route_exclusivity_contract.lua
+-- Run through tests/repl_instances_contract.sh for the Kitty protocol fixture.
 -- exit 0 PASS, 1 FAIL.
 
 local source = debug.getinfo(1, "S").source:sub(2)
@@ -25,12 +25,6 @@ local function check(name, ok, detail)
     print("FAIL " .. name .. ": " .. tostring(detail))
   end
 end
-
--- A kitty Slime REPL is bound and alive for the whole of this file. Every row
--- below coexists with it; that is the point.
-vim.g.slime_target = "kitty"
-vim.g.slime_default_config = { listen_on = "unix:/tmp/kitty-test.sock", window_id = 3 }
-vim.g.ub_repl_backend = "slime"
 
 --- @param attached boolean  does JupyterLab hold a notebook for this buffer
 local function lab(attached)
@@ -54,6 +48,10 @@ local function buffer(name, managed)
 end
 
 local router = require("repl.router")
+require("repl").setup()
+local inventory = require("repl.instances")
+local terminal_source = buffer("/work/terminal.py", false)
+assert(inventory.bind_existing(inventory.spec()), "could not arrange a simultaneous Slime association")
 
 -- ===== the decision, with kitty alive alongside =====
 
@@ -62,7 +60,7 @@ do
   local bufnr = buffer("/work/nb.ipynb", true)
   local backend, reason = router.resolve({ bufnr = bufnr })
   check("synced notebook routes to Lab, not the live kitty REPL", backend == "neopyter", backend .. "/" .. reason)
-  check("slime is connected at the same time", router.slime_connected() == true, "slime not connected; row proves nothing")
+  check("slime is connected in its source buffer at the same time", router.slime_connected(terminal_source), "missing Slime association")
 end
 
 do
@@ -96,7 +94,9 @@ do
   local actions = require("repl.actions")
   -- Readiness is a separate gate with its own failure message; this file is
   -- about which backend the action is handed to.
-  require("repl").ensure_backend_ready = function() return true end
+  require("repl")
+  actions.register_loader("slime", function() return true end)
+  actions.register_loader("neopyter", function() return true end)
   actions.register_backend("neopyter", { send_selection = function() reached[#reached + 1] = "neopyter"; return true end })
   actions.register_backend("slime", { send_selection = function() reached[#reached + 1] = "slime"; return true end })
 
@@ -116,7 +116,7 @@ end
 -- ===== alt+h obeys the same split =====
 
 do
-  local route = require("repl.focus_route")
+  local route = require("repl.focus")
   lab(true)
   local bufnr = buffer("/work/focus.ipynb", true)
   check("alt+h in a Lab buffer targets the browser", route.resolve(bufnr).dest == "lab", route.resolve(bufnr).dest)

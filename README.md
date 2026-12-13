@@ -79,7 +79,7 @@ The host configuration at `~/scripts/nvim/lua/user/repl_plugin.lua` documents th
 
 ## Keys and reverse focus
 
-The existing send/focus actions are available through `repl.backend`, `repl.actions` and `repl.focus_route`. `M-x` sends a cell; `M-X` sends a SECTION block; `M-e` sends a line or selection; `M-y` sends the code unit under the cursor (picked by [langkit.nvim](../langkit.nvim): the whole statement on its keyword, the call on a callee, the argument on an argument); `M-Y` sends the rest of the line from the cursor; `M-k` peeks (the sidecar value popup while debugging, with no console text); `M-R` restarts; `M-h` focuses the paired destination. The Python continuation state belongs to each target and resets on restart.
+The existing send/focus actions are available through `repl.backend`, `repl.actions` and `repl.focus`. `M-x` sends a cell; `M-X` sends a SECTION block; `M-e` sends a line or selection; `M-y` sends the code unit under the cursor (picked by [langkit.nvim](../langkit.nvim): the whole statement on its keyword, the call on a callee, the argument on an argument); `M-Y` sends the rest of the line from the cursor; `M-k` peeks (the sidecar value popup while debugging, with no console text); `M-R` restarts; `M-h` focuses the paired destination. The Python continuation state belongs to each target and resets on restart.
 
 In a `.m` file that Neovim identifies as Octave, `# %%` marks a cell. `M-x` sends the cell to the paired Octave window. `M-R` starts a fresh Octave session in that same window using the configured command. Startup and restart wait for Octave's standard `octave:N>` prompt.
 

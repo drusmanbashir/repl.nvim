@@ -1,4 +1,4 @@
--- The `<M-h>` destination decision (lua/repl/focus_route.lua): given
+-- The `<M-h>` destination decision (lua/repl/focus.lua): given
 -- what the router says about a buffer, where does the key go, and which handler
 -- runs. No REPL, no Lab, no debug session -- the router and every handler's
 -- collaborator are stubbed, so the rows are about the decision itself.
@@ -13,7 +13,9 @@ package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.pa
 
 require("repl.config").get().focus_lab = function() return true end
 
-local route = require("repl.focus_route")
+local router_api = {}
+package.loaded["repl.router"] = router_api
+local route = require("repl.focus")
 
 local failures = {}
 local passes = 0
@@ -31,10 +33,10 @@ end
 --- The router is the only thing `resolve` reads, so stubbing it is the whole
 --- fixture.
 local function router(live, backend, reason)
-  package.loaded["repl.router"] = {
-    dap_sidecar_live = function() return live end,
-    resolve = function() return backend, reason end,
-  }
+  router_api.dap_sidecar_live = function() return live end
+  router_api.lab_buffer = function() return backend == "neopyter" end
+  router_api.neopyter_buffer = function() return reason == "lab" end
+  vim.b.neopyter_managed_ipynb = reason == "lab_pending"
 end
 
 local notices = {}
@@ -97,8 +99,9 @@ do
   handlers.slime = function() called[#called + 1] = "slime"; return false end
 
   router(false, "neopyter", "lab")
-  local focused, answer = route.focus(7)
-  check("lab route runs the lab handler", called[#called] == "lab:7", vim.inspect(called))
+  local bufnr = vim.api.nvim_get_current_buf()
+  local focused, answer = route.focus(bufnr)
+  check("lab route runs the lab handler", called[#called] == "lab:" .. bufnr, vim.inspect(called))
   check("lab focus reports success", focused == true, focused)
   check("focus returns the route it took", answer.dest == "lab", vim.inspect(answer))
 

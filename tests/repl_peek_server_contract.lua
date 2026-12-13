@@ -1,111 +1,82 @@
--- Hh gate for the QUIET peek route: python/repl_peek_server.py (the half
--- that runs inside the REPL) answering the editor's own socket client
--- (repl.peek `ask_server`).
---
--- The server is booted under plain `python3` with a namespace of known values,
--- exactly as `ipython -i` boots it, so the rows are about the wire: a defined
--- name, an undefined one, an expression that raises, the socket the REPL picks
--- for its window, and a dead socket answering nil so the caller can fall back
--- to the pasted probe.
---
--- nvim --headless -n -i NONE -u NONE -l tests/repl_peek_server_contract.lua
--- exit 0 PASS, 1 FAIL, 2 INCONCLUSIVE.
-
-local source = debug.getinfo(1, "S").source:sub(2)
-local root = vim.fs.dirname(vim.fs.dirname(source))
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
+-- The real quiet-peek server answers two colliding Kitty child IDs independently.
+local root = vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2)))
+vim.opt.runtimepath:prepend(root)
 
 local peek = require("repl.peek")
+local paths = require("repl.paths")
+local launch = require("repl.kitty_launch")
+local uv = vim.uv
+local runtime = vim.fn.tempname()
+vim.fn.mkdir(runtime, "p", 448)
+vim.env.DL_RUNTIME_DIR = runtime
+local left = { kitty_pid = 5100, window_id = 424242 }
+local right = { kitty_pid = 5200, window_id = 424242 }
+local socket = paths.peek_socket(left)
+local peer = paths.peek_socket(right)
 local server_py = root .. "/python/repl_peek_server.py"
 
-local failures = {}
-local passes = 0
-
-local function check(name, ok, detail)
-  if ok then
-    passes = passes + 1
-    print("PASS " .. name)
-  else
-    failures[#failures + 1] = name
-    print("FAIL " .. name .. ": " .. tostring(detail))
-  end
+local function python(target, value)
+  local code = table.concat({
+    "alpha = " .. value,
+    "class Boom:",
+    "    def __repr__(self): raise ValueError('nope')",
+    "boom = Boom()",
+    "exec(open(" .. string.format("%q", server_py) .. ").read())",
+    "import sys; sys.stdin.readline()",
+  }, "\n")
+  return vim.system({ "python3", "-c", code }, {
+    stdin = true,
+    env = {
+      KITTY_PID = tostring(target.kitty_pid), KITTY_WINDOW_ID = tostring(target.window_id),
+      TMUX_PANE = "",
+    },
+  })
 end
 
-if vim.fn.executable("python3") ~= 1 then
-  print("INCONCLUSIVE: python3 not on PATH")
-  os.exit(2)
+local function ask(path, process, expression)
+  local answer, done
+  peek._test.ask_server(path, process.pid, expression, function(data) answer, done = data, true end)
+  assert(vim.wait(2500, function() return done end, 5), "peek did not complete")
+  return peek.parse(answer)
 end
 
-local runtime = vim.fn.tempname()
-vim.fn.mkdir(runtime, "p")
-local window_id = 424242
-local socket = runtime .. "/nvim-peek/k" .. window_id .. ".sock"
-
-local boot = table.concat({
-  "exec(open(" .. string.format("%q", server_py) .. ").read())",
-  "alpha = 41 + 1",
-  "class Boom:",
-  "    def __repr__(self): raise ValueError('nope')",
-  "boom = Boom()",
-  "import time; time.sleep(30)",
-}, "\n")
-
-local job = vim.fn.jobstart({ "python3", "-c", boot }, {
-  env = { XDG_RUNTIME_DIR = runtime, KITTY_WINDOW_ID = tostring(window_id), TMUX_PANE = "" },
-})
-local function stop()
-  pcall(vim.fn.jobstop, job)
+local function wait_for(path)
+  assert(vim.wait(3000, function() return uv.fs_stat(path) end, 5), "missing " .. path)
 end
 
-if not vim.wait(5000, function()
-  local stat = (vim.uv or vim.loop).fs_stat(socket)
-  return stat ~= nil and stat.type == "socket"
-end, 50) then
-  stop()
-  print("INCONCLUSIVE: server never bound " .. socket)
-  os.exit(2)
-end
-check("server_binds_its_window_socket", true)
-
-local function ask(expr, path)
-  local answer, answered = nil, false
-  peek._test.ask_server(path or socket, expr, function(data)
-    answer, answered = data, true
-  end)
-  vim.wait(3000, function()
-    return answered
-  end, 10)
-  return answer
+local function reap(...)
+  local job = launch.reap_peek_sockets({ ... })
+  assert(vim.fn.jobwait({ job }, 3000)[1] == 0, "peek reaper failed")
 end
 
-check("defined_name_answers", peek.parse(ask("alpha") or "") == "42", vim.inspect(ask("alpha")))
-check("undefined_name_is_silent", peek.parse(ask("not_a_name") or "") == nil, vim.inspect(ask("not_a_name")))
-check("raising_repr_is_silent", select(2, peek.parse(ask("boom") or "")) == "err:ValueError", vim.inspect(ask("boom")))
-check("expression_not_just_name", peek.parse(ask("alpha * 2") or "") == "84", vim.inspect(ask("alpha * 2")))
+local a, b = python(left, 42), python(right, 19)
+wait_for(socket)
+wait_for(peer)
+assert(socket ~= peer)
+assert(ask(socket, a, "alpha") == "42")
+assert(ask(peer, b, "alpha * 2") == "38")
+assert(ask(socket, a, "missing") == nil)
+assert(select(2, ask(socket, a, "boom")) == "err:ValueError")
+assert(peek._test.server_socket({ family = "python", peek_target = left }) == socket)
+assert(peek._test.server_socket({ family = "python", peek_pane = "%7" }) == nil)
+print("PASS independent servers and exact editor address")
 
--- The editor's side of the same route: the binding names the socket.
-vim.env.DL_RUNTIME_DIR = runtime
-vim.b.slime_config = { family = "python", window_id = window_id, listen_on = "unix:/x" }
-vim.g.ub_repl_backend_python = "slime"
-vim.bo.filetype = "python"
-local resolved = peek._test.server_socket({ family = "python", backend = "slime", bufnr = 0 })
-check("binding_names_the_socket", resolved == socket, tostring(resolved))
-check(
-  "tmux_binding_names_the_pane_socket",
-  (function()
-    vim.b.slime_config = { socket_name = "default", target_pane = "%7" }
-    return peek._test.server_socket({ family = "python", backend = "slime", bufnr = 0 })
-  end)() == nil,
-  "a pane with no server answered a path"
-)
-vim.b.slime_config = { family = "python", window_id = window_id, listen_on = "unix:/x" }
+a:kill(9)
+a:wait()
+assert(uv.fs_stat(socket), "fixture did not leave an orphan")
+reap(socket, peer)
+assert(not uv.fs_stat(socket) and ask(peer, b, "alpha") == "19")
+a = python(left, 64)
+wait_for(socket)
+reap(socket, peer)
+assert(ask(socket, a, "alpha") == "64" and ask(peer, b, "alpha") == "19")
+print("PASS SIGKILL reaps only the orphan and preserves a reopened socket")
 
-stop()
-vim.wait(2000, function()
-  return (vim.uv or vim.loop).fs_stat(socket) == nil
-end, 50)
-check("dead_server_answers_nil", ask("alpha", socket) == nil, "a dead socket answered")
-
+for _, server in ipairs({ a, b }) do
+  server:write("\n")
+  assert(server:wait(3000).code == 0)
+end
+assert(not uv.fs_stat(socket) and not uv.fs_stat(peer))
+assert(ask(socket, a, "alpha") == nil)
+print("PASS graceful close removes both owned sockets")
 vim.fn.delete(runtime, "rf")
-print(string.format("%d passed, %d failed", passes, #failures))
-os.exit(#failures == 0 and 0 or 1)
