@@ -91,57 +91,6 @@ function M.send(config, text)
   end
 end
 
-local function focus_dap_repl()
-  local ok_dapui, dapui = pcall(require, "dapui")
-  if ok_dapui then
-    dapui.open()
-  end
-
-  for _, win in ipairs(vim.api.nvim_list_wins()) do
-    local buf = vim.api.nvim_win_get_buf(win)
-    if vim.bo[buf].filetype == "dap-repl" then
-      vim.api.nvim_set_current_win(win)
-      return true
-    end
-  end
-
-  return false
-end
-
-local function send_to_dap_repl(text, focus)
-  if window_process_matchers[vim.bo.filetype] then return false end
-  local ok_console, console = pcall(require, "dap-sidecar.extensions.python.console")
-  local console_ok, available = false, false
-  if ok_console then console_ok, available = pcall(console.available) end
-  if console_ok and available then
-    console.send_text(text)
-    if focus then
-      console.open()
-    end
-    return true
-  end
-
-  local ok_dap, dap = pcall(require, "dap")
-  if not ok_dap or dap.session() == nil then
-    return false
-  end
-
-  dap.repl.execute(text)
-  if focus then
-    focus_dap_repl()
-  end
-
-  return true
-end
-
--- R-SEND-03, shared source-send contract: one shared, MODE-aware
--- reader (charwise, linewise and blockwise) so the debug console and the
--- kitty REPL are handed the same characters. The hand-rolled charwise trim
--- this replaced sent a <C-v> rectangle as whole first/last lines.
-local function get_visual_selection()
-  return require("repl.send_context").visual_selection()
-end
-
 local function current_slime_family()
   return require("repl.registry").family_for_filetype(vim.bo.filetype or "")
 end
@@ -1083,12 +1032,6 @@ end
 
 local function send_selection()
   local repl_send_motion = require("repl.send_motion")
-  local selection = get_visual_selection()
-  if selection ~= "" and send_to_dap_repl(selection, false) then
-    repl_send_motion.move_below_visual_selection()
-    return
-  end
-
   if ensure_slime_target() then
     feed("<Plug>SlimeRegionSend")
     repl_send_motion.move_below_visual_selection()
@@ -1139,11 +1082,6 @@ local function send_current_line_and_move()
   local win, row = vim.api.nvim_get_current_win(), vim.fn.line(".")
   local line = vim.api.nvim_get_current_line()
 
-  if send_to_dap_repl(line, true) then
-    move_cursor_down_after_send(win, row)
-    return
-  end
-
   if send_slime_text(line .. "\r") then
     move_cursor_down_after_send(win, row)
   end
@@ -1153,10 +1091,6 @@ local function send_text_snippet(text)
   if text == nil or text == "" then
     vim.notify("Nothing to send at cursor", vim.log.levels.WARN)
     return false
-  end
-
-  if send_to_dap_repl(text, false) then
-    return true
   end
 
   return send_slime_text(text .. "\r")
@@ -1175,16 +1109,6 @@ end
 local repl_cell = require("repl.cell")
 
 local function send_cell(move_after_send)
-  -- Same gate as send_line / send_selection while a debug console is bound.
-  local cell_lines = repl_cell.current_lines()
-  local cell_text = table.concat(cell_lines, "\n")
-  if cell_text ~= "" and send_to_dap_repl(cell_text, false) then
-    if move_after_send then
-      repl_cell.move_below_next_delimiter()
-    end
-    return
-  end
-
   if not ensure_slime_target() then
     return
   end

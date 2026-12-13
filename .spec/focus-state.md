@@ -70,6 +70,7 @@ stale, namespace-mismatched, or fingerprint-mismatched state.
 | Register the two vim-slime hooks once and dispatch through module methods. Use `M._setup` for provider readiness. | `repl.slime.setup` |
 | Resolve the Kitty child by the supplied socket and child ID before publishing a ready focus binding. | `repl.focus.resolve_target` |
 | Dispatch the debugger's send operator through its Lua module method. | `repl.dap_sidecar_backend.send_operator` |
+| Route source sends to the debugger console only when the live adapter matches the source language. | `repl.router.resolve` |
 
 ### Current `<M-h>` work: destination
 
