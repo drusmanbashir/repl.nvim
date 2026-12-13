@@ -49,6 +49,10 @@ local function project(entry, force)
 end
 
 local function retire(record)
+  if record.state ~= "dead" and record.kitty_pid and record.interpreter_pid then
+    local socket = paths.peek_socket(record)
+    if vim.uv.fs_stat(socket) then launch.reap_peek_sockets({ socket }) end
+  end
   record.state = "dead"
   record.generation = next_generation()
   if record.monitor then

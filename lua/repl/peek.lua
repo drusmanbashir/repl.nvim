@@ -1,25 +1,7 @@
---- REPL value peek: show what the LIVE REPL holds for the expression under the
---- cursor (or the visual selection), beside the code that names it.
----
---- Contract (REPL_ROUTING.md § `<M-k>` peek):
----  * Silent when the name is not defined in the REPL, when the probe raises,
----    and when the REPL never answers in time. A peek never launches a REPL,
----    never prompts, and never leaves a message behind for those three.
----    Everything else (no probe for this family, backend cannot peek) is
----    reported once, per the universal-REPL rule against silent no-ops.
----  * The answer travels through a run-dir file, not the terminal screen: a
----    busy scrollback, ANSI, and a prompt half-drawn by a still-running cell
----    are things a screen scrape has to guess about, and a wrong guess here
----    would put someone else's value next to this line.
----  * The probe runs `exec(<code>, globals(), dict(locals()))`: reads see the
----    REPL namespace; writes land in the copy, so the user namespace, `_` and the
----    `Out` history are untouched.
----
---- Style is `vim.g.ub_repl_peek_style`: "popup" (a float at the cursor, the
---- default) or "inline" (virtual text at end of the cursor line). `<leader>ip`
---- toggles.
-
 local M = {}
+local instances = require("repl.instances")
+local paths = require("repl.paths")
+local uv = vim.uv
 
 local NS = vim.api.nvim_create_namespace("ub_repl_peek")
 local AUGROUP = vim.api.nvim_create_augroup("ub_repl_peek", { clear = true })
@@ -161,38 +143,29 @@ end
 
 local seq = 0
 
-local function peek_dir()
-  local dir = require("repl.paths").runtime_dir() .. "/nvim-peek"
-  vim.fn.mkdir(dir, "p")
-  return dir
-end
-
---- Drop answers a dead nvim (or a REPL that replied long after we gave up)
---- left behind. Cheap: the directory holds one file per live peek.
 local function sweep(dir)
-  local uv = vim.uv or vim.loop
   local handle = uv.fs_scandir(dir)
-  if not handle then
-    return
-  end
+  if not handle then return end
   local now = os.time()
+  local sockets = {}
   while true do
-    local name = uv.fs_scandir_next(handle)
-    if not name then
-      return
-    end
+    local name, kind = uv.fs_scandir_next(handle)
+    if not name then break end
     local path = dir .. "/" .. name
-    local stat = uv.fs_stat(path)
-    if stat and stat.type == "file" and stat.mtime and (now - stat.mtime.sec) > 600 then
-      os.remove(path)
+    if kind == "socket" and (name:match("^k%d+%-%d+%.sock$") or name:match("^t%d+%.sock$")) then
+      sockets[#sockets + 1] = path
+    elseif kind == "file" and name:match("^p%d+%-%d+") then
+      local stat = uv.fs_stat(path)
+      if stat and now - stat.mtime.sec > 600 then os.remove(path) end
     end
   end
+  require("repl.kitty_launch").reap_peek_sockets(sockets)
 end
 
 local function next_path()
-  local dir = peek_dir()
+  local dir = paths.peek_dir()
+  vim.fn.mkdir(dir, "p", 448)
   sweep(dir)
-  seq = seq + 1
   return string.format("%s/p%d-%d", dir, vim.fn.getpid(), seq)
 end
 
@@ -317,6 +290,7 @@ local function read_answer(path)
 end
 
 local function deliver(data, anchor)
+  if anchor.valid and not anchor.valid() then return end
   local value, reason = M.parse(data)
   if value == nil then
     -- Silence is the contract: the name is not defined in the REPL yet.
@@ -334,16 +308,17 @@ end
 --- Poll the answer file. The REPL may be mid-cell, so not answering in time is
 --- normal and says nothing; the file is swept later if it lands after that.
 local function await(path, anchor)
-  local uv = vim.uv or vim.loop
   local poll = setting("poll_ms")
   local ticks_left = math.max(1, math.ceil(setting("timeout_ms") / poll))
   local timer = uv.new_timer()
-  pending = { timer = timer, path = path }
+  local request = { timer = timer, path = path }
+  pending = request
 
   timer:start(poll, poll, function()
     if uv.fs_stat(path) then
       local data = read_answer(path)
       vim.schedule(function()
+        if pending ~= request then return end
         stop_pending()
         deliver(data, anchor)
       end)
@@ -352,6 +327,7 @@ local function await(path, anchor)
     ticks_left = ticks_left - 1
     if ticks_left <= 0 then
       vim.schedule(function()
+        if pending ~= request then return end
         stop_pending()
         if vim.g.ub_repl_peek_debug then
           vim.notify("REPL peek: no answer for " .. anchor.expr, vim.log.levels.WARN)
@@ -374,6 +350,7 @@ end
 --- writes. Costs one line of the REPL's scrollback, which is why the socket
 --- above is tried first.
 local function paste_probe(context, expr, anchor)
+  if not anchor.valid() then return false end
   local path = next_path()
   context.text = M.probe(context.family, expr, path, setting("max_chars"))
   context.peek_expr = expr
@@ -386,52 +363,18 @@ end
 
 -- ===== in-REPL server (the quiet route) =====
 
---- The REPL's own socket, or nil. `python/repl_peek_server.py` names it
---- after the kitty window / tmux pane the REPL runs in -- the two things the
---- slime binding already holds -- so no handshake is needed to find it.
----
---- Only the slime route: while a debug session owns the sends the value being
---- asked about is the sidecar frame's, and that is not this kitty REPL's to
---- answer.
 local function server_socket(context)
-  if setting("server") == false or setting("server") == "0" then
-    return nil
-  end
-  if context.family ~= "python" then
-    return nil
-  end
-  local repl_actions = require("repl.actions")
-  if select(1, repl_actions.resolve_backend(context)) ~= "slime" then
-    return nil
-  end
-
-  local config = vim.b.slime_config
-  if type(config) ~= "table" then
-    return nil
-  end
-  local name
-  if tonumber(config.window_id or "") then
-    name = "k" .. tostring(tonumber(config.window_id))
-  elseif type(config.target_pane) == "string" and config.target_pane ~= "" then
-    name = "t" .. config.target_pane:gsub("^%%", "")
-  end
-  if not name then
-    return nil
-  end
-
-  local path = require("repl.paths").runtime_dir() .. "/nvim-peek/" .. name .. ".sock"
-  local stat = (vim.uv or vim.loop).fs_stat(path)
-  if not stat or stat.type ~= "socket" then
-    return nil
-  end
-  return path
+  local enabled = setting("server")
+  if context.family ~= "python" or enabled == false or enabled == "0" then return end
+  local path = paths.peek_socket(context.peek_target, context.peek_pane)
+  local stat = path and uv.fs_stat(path)
+  return stat and stat.type == "socket" and path or nil
 end
 
 --- Ask the REPL's socket. `on_answer(nil)` means there was nobody home (dead
 --- REPL, older REPL started without the server, a peek that outlived its
 --- timeout) -- the caller falls back to pasting a probe at the prompt.
 local function ask_server(path, expr, on_answer)
-  local uv = vim.uv or vim.loop
   local pipe = uv.new_pipe(false)
   local timer = uv.new_timer()
   local chunks = {}
@@ -480,10 +423,12 @@ function M.peek(opts)
   opts = opts or {}
   clear()
   stop_pending()
+  seq = seq + 1
 
   local repl_actions = require("repl.actions")
   local context = repl_actions.current_context()
-  if select(1, repl_actions.resolve_backend(context)) == "dap" then
+  local backend = repl_actions.resolve_backend(context)
+  if backend == "dap" then
     local expr = opts.expr or (opts.visual and require("repl.send_context").visual_selection() or nil)
     if require("dap-sidecar.hover.hover").show(expr) == false then
       vim.notify("DAP: values show once the program stops", vim.log.levels.INFO)
@@ -505,10 +450,34 @@ function M.peek(opts)
     return false
   end
 
+  local ticket = seq
+  local tmux_socket
+  if backend == "slime" then
+    if vim.g.slime_target == "kitty" then
+      context.peek_target = instances.binding(context.bufnr) or instances.bind_existing(instances.spec())
+    else
+      local config = vim.b[context.bufnr].slime_config
+      if config and config.target_pane ~= "" then
+        context.peek_pane, tmux_socket = config.target_pane, config.socket_name
+      end
+    end
+  end
+  local target, pane = context.peek_target, context.peek_pane
+  local generation = target and target.generation
   local anchor = {
     buf = context.bufnr,
     row = vim.api.nvim_win_get_cursor(0)[1] - 1,
     expr = expr,
+    valid = function()
+      if seq ~= ticket or vim.api.nvim_get_current_buf() ~= context.bufnr
+        or repl_actions.resolve_backend(context) ~= backend
+      then return false end
+      if target then
+        return target.generation == generation and instances.binding(context.bufnr) == target
+      end
+      local config = vim.b[context.bufnr].slime_config
+      return not pane or (config and config.target_pane == pane and config.socket_name == tmux_socket)
+    end,
   }
 
   local socket = server_socket(context)

@@ -149,6 +149,13 @@ function M.start(spec, title, callback)
   if job <= 0 then fail("Could not start " .. spec.launcher) end
 end
 
+function M.reap_peek_sockets(files)
+  if #files == 0 then return end
+  local python = vim.uv.os_uname().sysname == "Linux" and "/usr/bin/python3" or "python3"
+  local command = { python, config.root() .. "/python/repl_peek_server.py", "--reap-peek-sockets" }
+  return vim.fn.jobstart(vim.list_extend(command, files))
+end
+
 function M.watch(target, on_exit)
   return vim.fn.jobstart({ config.root() .. "/bin/repl-launch", "--watch-process", tostring(target.interpreter_pid) }, {
     on_exit = function(_, code)

@@ -75,6 +75,8 @@ stale, namespace-mismatched, or fingerprint-mismatched state.
 | Dispatch focus from the current association, with sidecar and Lab precedence. | `repl.focus.focus` |
 | Claim the reverse route after Kitty acknowledges the exact child focus request. A failed focus invalidates the binding without discovery. | `repl.focus.focus_ready_target` |
 | Use the cached binding for a warm send. Refresh after a transport failure and retry once only if connection refusal confirms that delivery never began. | `repl.slime.send` |
+| Name a quiet Kitty peek by Kitty PID and child ID. Deliver replies and fallback probes only to the captured association. | `repl.paths.peek_socket`, `repl.peek` |
+| Reap unreachable peek sockets under the listener's lock. An interpreter removes its own socket identity on exit. | `python/repl_peek_server.py` |
 | Dispatch the debugger's send operator through its Lua module method. | `repl.dap_sidecar_backend.send_operator` |
 | Route source sends to the debugger console only when the live adapter matches the source language. | `repl.router.resolve` |
 | Resolve a launch specification and build the child environment for launches and restarts. | `repl.specs` |

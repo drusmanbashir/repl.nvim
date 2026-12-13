@@ -38,31 +38,33 @@ function M.escape_python(text)
   return slime_format.ipython_text(text, target, bracketed, cell_continues_next)
 end
 
+local function send_kitty(config, text, hold, recover)
+  local bracketed, paste, has_crlf = unpack(vim.fn["slime#common#bracketed_paste"](text))
+  if bracketed ~= 0 then
+    text = "\27[200~" .. (hold and text or paste) .. "\27[201~"
+  end
+  local execute = not hold and has_crlf ~= 0 and "\n" or nil
+  local sent, err, before_delivery = kitty_rpc.send_text(config.listen_on, config.window_id, text, execute)
+  if sent then return end
+  local record = instances.binding()
+  if record then
+    instances.failed(record, true)
+    if recover and before_delivery and (err:match("^ENOENT") or err:match("^ECONNREFUSED")) then
+      local replacement = instances.ensure(instances.spec())
+      if replacement then
+        sent, err = kitty_rpc.send_text(replacement.listen_on, replacement.window_id, text, execute)
+        if sent then return end
+        instances.failed(replacement, true)
+      end
+    end
+  end
+  error("Slime Kitty send failed: " .. err, 0)
+end
+
 function M.send(config, text)
   local target = vim.fn["slime#config#resolve"]("target")
   local hold = vim.bo.filetype == "python" and cell_continues_next
-  if target == "kitty" then
-    local bracketed, paste, has_crlf = unpack(vim.fn["slime#common#bracketed_paste"](text))
-    if bracketed ~= 0 then
-      text = "\27[200~" .. (hold and text or paste) .. "\27[201~"
-    end
-    local execute = not hold and has_crlf ~= 0 and "\n" or nil
-    local sent, err, before_delivery = kitty_rpc.send_text(config.listen_on, config.window_id, text, execute)
-    if sent then return end
-    local record = instances.binding()
-    if record then
-      instances.failed(record, true)
-      if before_delivery and (err:match("^ENOENT") or err:match("^ECONNREFUSED")) then
-        local replacement = instances.ensure(instances.spec())
-        if replacement then
-          sent, err = kitty_rpc.send_text(replacement.listen_on, replacement.window_id, text, execute)
-          if sent then return end
-          instances.failed(replacement, true)
-        end
-      end
-    end
-    error("Slime Kitty send failed: " .. err, 0)
-  end
+  if target == "kitty" then return send_kitty(config, text, hold, true) end
   local send = vim.fn["slime#targets#" .. target .. "#send"]
   if not hold or vim.fn["slime#config#resolve"]("bracketed_paste") == 0 then return send(config, text) end
   -- vim-slime converts a trailing LF into Enter even without a CR.
@@ -406,30 +408,20 @@ local function configure_slime_buffer(buf)
   end
 end
 
-local function peek_target_bound()
-  if vim.g.slime_target == "kitty" then
-    return instances.binding() or instances.bind_existing(instances.spec())
-  end
-  local config = vim.b.slime_config
-  return config and config.target_pane and config.target_pane ~= ""
-end
-
---- REPL_ROUTING.md § `<M-k>` peek. The probe text is built by
---- repl.peek; all this backend owns is putting it on the wire.
 local function peek_value(context)
-  local text = context and context.text
-  if type(text) ~= "string" or text == "" then
-    return false
+  local text = context.text .. "\r"
+  if vim.g.slime_target == "kitty" then
+    local record = context.peek_target
+    if record and instances.binding(context.bufnr) == record then
+      send_kitty(record, text, false, false)
+      return true
+    end
+  elseif context.peek_pane then
+    vim.fn["slime#send"](text)
+    return true
   end
-  if not peek_target_bound() then
-    vim.notify(
-      "REPL peek: no REPL bound for this buffer; use <M-x> to bind or <leader>in to launch",
-      vim.log.levels.WARN
-    )
-    return false
-  end
-  vim.fn["slime#send"](text .. "\r")
-  return true
+  vim.notify("REPL peek: no REPL bound for this buffer; use <M-x> to bind or <leader>in to launch", vim.log.levels.WARN)
+  return false
 end
 
 M.actions = {

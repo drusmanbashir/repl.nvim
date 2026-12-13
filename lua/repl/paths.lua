@@ -145,6 +145,20 @@ function M.edit_socket()
 	return socket_for("dl-edit", nil)
 end
 
+function M.peek_dir()
+	return M.runtime_dir() .. "/nvim-peek"
+end
+
+function M.peek_socket(target, pane)
+	local dir = M.peek_dir()
+	if target then
+		return string.format("%s/k%d-%d.sock", dir, target.kitty_pid, target.window_id)
+	end
+	if pane then
+		return string.format("%s/t%s.sock", dir, pane:gsub("^%%", ""))
+	end
+end
+
 function M.state_file()
 	return env("DL_FOCUS_SLIME_STATE_FILE") or (M.runtime_dir() .. "/kitty-focus-slime-target.json")
 end

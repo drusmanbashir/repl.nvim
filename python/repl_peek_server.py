@@ -1,24 +1,4 @@
-"""Answer `<M-k>` value peeks from inside the REPL, without touching its screen.
-
-The editor's fallback peek PASTES a probe at the prompt, and a terminal echoes
-whatever is pasted into it: one long line of scrollback per peek, for a feature
-meant to be glanced at. This listens on a unix socket instead, so a peek costs
-the REPL nothing visible at all.
-
-Started by the REPL's own launcher (`ipython -i <this file>`; see
-lua/repl/specs.lua and bin/slime-repl-restart), so it runs in the user
-namespace -- `globals()` here IS what the operator typed into.
-
-Wire: one request line (the expression) in; `ok\\n<repr>` or `err:<ExcType>`
-out; then the connection closes. Same two answers the pasted probe writes, so
-repl.peek parses one format either way.
-
-Socket name is how the editor knows WHICH REPL it is talking to: the kitty
-window id or the tmux pane the REPL is running in, both of which the editor
-already stores as its slime binding. Lives under $XDG_RUNTIME_DIR (mode 700,
-this user only) -- a socket that evaluates expressions must not be reachable by
-another account, and there it is not.
-"""
+"""Serve quiet peeks in IPython's namespace and apply its history settings."""
 
 
 def __nvim_configure_history():
@@ -77,32 +57,58 @@ def __nvim_configure_history():
             history.save_thread.start()
 
 
-def __nvim_peek_boot():
+def __nvim_peek_boot(reap_paths=None):
+    import atexit
+    from contextlib import contextmanager
+    import fcntl
     import os
+    from pathlib import Path
     import socket
+    import stat
     import threading
 
+    @contextmanager
+    def locked(path):
+        with path.with_name(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    def remove_orphan(path):
+        try:
+            if not stat.S_ISSOCK(path.lstat().st_mode):
+                return
+        except FileNotFoundError:
+            return
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.settimeout(0.05)
+            try:
+                probe.connect(str(path))
+            except ConnectionRefusedError:
+                path.unlink()
+            except OSError:
+                pass
+
+    if reap_paths is not None:
+        for name in reap_paths:
+            path = Path(name)
+            try:
+                with locked(path):
+                    remove_orphan(path)
+            except FileNotFoundError:
+                pass
+        return
+
     limit = int(os.environ.get("NVIM_REPL_PEEK_MAX_CHARS") or 4000)
-    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
-    directory = os.path.join(base, "nvim-peek")
-    names = []
-    window = os.environ.get("KITTY_WINDOW_ID")
+    base = os.environ.get("DL_RUNTIME_DIR") or os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
     pane = os.environ.get("TMUX_PANE")
+    kitty_pid, child = os.environ.get("KITTY_PID"), os.environ.get("KITTY_WINDOW_ID")
     if pane:
-        # Inside tmux, KITTY_WINDOW_ID names the window the MULTIPLEXER runs in,
-        # which other panes share -- claiming it would answer for them too.
-        names.append("t%s.sock" % pane.lstrip("%"))
-    elif window:
-        names.append("k%s.sock" % window)
-    if not names:
-        # Not in a window the editor can name, so it could never find us.
+        name = f"t{pane.lstrip('%')}.sock"
+    elif kitty_pid and kitty_pid.isdecimal() and child and child.isdecimal():
+        name = f"k{kitty_pid}-{child}.sock"
+    else:
         return
-
-    try:
-        os.makedirs(directory, exist_ok=True)
-    except OSError:
-        return
-
+    path = Path(base) / "nvim-peek" / name
     namespace = globals()
 
     def resolve():
@@ -145,24 +151,37 @@ def __nvim_peek_boot():
                 except BaseException:  # noqa: BLE001
                     pass
 
-    for name in names:
-        path = os.path.join(directory, name)
-        try:
-            # A socket under our own window id can only be a dead REPL's.
-            if os.path.exists(path):
-                os.unlink(path)
-            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            server.bind(path)
-            os.chmod(path, 0o600)
+    server = socket.socket(socket.AF_UNIX)
+    try:
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        with locked(path):
+            remove_orphan(path)
+            server.bind(str(path))
+            path.chmod(0o600)
             server.listen(4)
-        except OSError:
-            continue
-        threading.Thread(target=serve, args=(server,), daemon=True).start()
-        import atexit
+            owner = path.stat()
+    except OSError:
+        server.close()
+        return
 
-        atexit.register(lambda p=path: os.path.exists(p) and os.unlink(p))
+    def cleanup():
+        try:
+            with locked(path):
+                current = path.lstat()
+                if (current.st_dev, current.st_ino) == (owner.st_dev, owner.st_ino):
+                    path.unlink()
+        except FileNotFoundError:
+            pass
+
+    atexit.register(cleanup)
+    threading.Thread(target=serve, args=(server,), daemon=True).start()
 
 
-__nvim_configure_history()
-__nvim_peek_boot()
-del __nvim_configure_history, __nvim_peek_boot
+import sys as __nvim_sys
+
+if __nvim_sys.argv[1:2] == ["--reap-peek-sockets"]:
+    __nvim_peek_boot(__nvim_sys.argv[2:])
+else:
+    __nvim_configure_history()
+    __nvim_peek_boot()
+del __nvim_configure_history, __nvim_peek_boot, __nvim_sys
