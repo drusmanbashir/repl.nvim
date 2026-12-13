@@ -21,39 +21,32 @@ function M.setup(opts)
   return M
 end
 
-local function lazy_plugin_loaded(name)
-  local ok_config, lazy_config = pcall(require, "lazy.core.config")
-  if not ok_config then
-    return false
-  end
-
-  local plugin = lazy_config.plugins[name]
-  return plugin ~= nil and plugin._ ~= nil and plugin._.loaded ~= nil
-end
-
 local function load_lazy_plugin(name)
   local ok_lazy, lazy = pcall(require, "lazy")
   if not ok_lazy then
     vim.notify("Could not switch REPL backend: lazy.nvim is not loaded", vim.log.levels.ERROR)
-    return false, false
+    return false
   end
 
-  local was_loaded = lazy_plugin_loaded(name)
   local ok_load, err = pcall(lazy.load, { plugins = { name } })
   if not ok_load then
     vim.notify("Could not load " .. name .. ": " .. tostring(err), vim.log.levels.ERROR)
-    return false, was_loaded
+    return false
   end
 
-  return true, was_loaded
+  return true
 end
 
-local function sync_slime_editor_title()
-  local callback = require("repl.config").get().callbacks.sync_editor_title
+local function backend_changed(label)
+  actions.setup_keymaps()
+  local callback = config.get().callbacks.sync_editor_title
   if type(callback) == "function" then callback() end
+  vim.notify("REPL backend switched to " .. label, vim.log.levels.INFO)
+  return true
 end
 
 local function ensure_slime_runtime()
+  if slime._setup and actions.backend_registered("slime") then return true end
   local installed = #vim.api.nvim_get_runtime_file("autoload/slime.vim", false) > 0
   if not installed then
     local ok_load = load_lazy_plugin("vim-slime")
@@ -69,17 +62,8 @@ local function ensure_slime_runtime()
 end
 
 function M.ensure_iron_runtime()
-  local family = current_family()
-  if family == "r" then
-    return false
-  end
-
-  local ok_load = load_lazy_plugin("iron.nvim")
-  if not ok_load then
-    return false
-  end
-
-  local callback = require("repl.config").get().callbacks.ensure_iron
+  if current_family() == "r" or not load_lazy_plugin("iron.nvim") then return false end
+  local callback = config.get().callbacks.ensure_iron
   return type(callback) == "function" and callback() == true and pcall(require, "iron.core")
 end
 
@@ -109,23 +93,13 @@ function M.use_iron()
   end
 
   M.set_current("iron", family)
-  actions.setup_keymaps()
-  sync_slime_editor_title()
-
-  vim.notify("REPL backend switched to iron", vim.log.levels.INFO)
-  return true
+  return backend_changed("iron")
 end
 
 function M.use_slime()
-  local family = current_family()
-  M.set_current("slime", family)
-
+  M.set_current("slime", current_family())
   if not ensure_slime_runtime() then return false end
-
-  actions.setup_keymaps()
-  sync_slime_editor_title()
-  vim.notify("REPL backend switched to slime", vim.log.levels.INFO)
-  return true
+  return backend_changed("slime")
 end
 
 function M.use_r_nvim()
@@ -134,28 +108,18 @@ function M.use_r_nvim()
     return false
   end
 
-  local ok_load = load_lazy_plugin("R.nvim")
-  if not ok_load then
-    return false
-  end
-
+  if not load_lazy_plugin("R.nvim") then return false end
   if not pcall(require, "r") then
     vim.notify("Could not switch REPL backend: R.nvim is unavailable", vim.log.levels.ERROR)
     return false
   end
 
   M.set_current("r_nvim", "r")
-  actions.setup_keymaps()
-  sync_slime_editor_title()
-  vim.notify("REPL backend switched to R.nvim", vim.log.levels.INFO)
-  return true
+  return backend_changed("R.nvim")
 end
 
 function M.select_slime_target()
-  if not M.use_slime() then
-    return false
-  end
-
+  if not M.use_slime() then return false end
   slime.configure_target()
   return true
 end
@@ -171,21 +135,20 @@ function M.use_slime_target()
 end
 
 function M.toggle()
-  local family = current_family()
   local configured = M.current()
-
-  if family == "r" then
-    if configured == "r_nvim" then
-      return M.use_slime()
-    end
+  if current_family() == "r" then
+    if configured == "r_nvim" then return M.use_slime() end
     return M.use_r_nvim()
   end
 
-  if configured == "iron" then
-    return M.use_slime()
-  end
-
+  if configured == "iron" then return M.use_slime() end
   return M.use_iron()
+end
+
+local function bind_key(mode, key, desc, module, method)
+  vim.keymap.set(mode, key, function()
+    require(module)[method]()
+  end, { silent = true, desc = desc })
 end
 
 function M.setup_keymaps()
@@ -201,17 +164,14 @@ function M.setup_keymaps()
     silent = true,
     desc = "REPL select Slime kitty target",
   })
-  -- Admin key, not a send key: it picks how `<M-k>` SHOWS a value, so it is
-  -- backend-independent and lives with the other <leader>i… admin controls.
-  vim.keymap.set({ "n", "i", "v", "s" }, "<M-h>", function()
-    require("repl.focus").focus()
-  end, { silent = true, desc = "Focus this buffer's REPL (debug sidecar / JupyterLab / Slime)" })
-  vim.keymap.set("n", "<leader>ip", function()
-    require("repl.peek").toggle_style()
-  end, {
-    silent = true,
-    desc = "REPL peek style (inline/popup)",
-  })
+  bind_key({ "n", "i", "v", "s" }, "<M-h>", "Focus this buffer's REPL (debug sidecar / JupyterLab / Slime)",
+    "repl.focus", "focus")
+  bind_key("n", "<leader>ip", "REPL peek style (inline/popup)", "repl.peek", "toggle_style")
+  bind_key("n", "<M-k>", "REPL Peek Value Under Cursor", "repl.peek", "peek")
+  bind_key("x", "<M-k>", "REPL Peek Value Of Selection", "repl.peek", "peek_visual")
+  bind_key("n", "<M-y>", "REPL Send Code Unit", "langkit", "send")
+  bind_key("n", "\\j", "REPL Trace Jump From Bottom", "repl.jump_trace", "jump_from_bottom_with_prompt")
+  bind_key("n", "\\J", "REPL Trace Jump From Top", "repl.jump_trace", "jump_from_top_with_prompt")
   vim.api.nvim_create_user_command("ReplPeekStyle", function(args)
     require("repl.peek").set_style(args.args)
   end, {
@@ -222,10 +182,7 @@ function M.setup_keymaps()
     desc = "Set the REPL peek style (inline/popup/toggle)",
   })
   vim.keymap.set("n", "<leader>in", function()
-    if vim.bo.filetype ~= "python" then
-      return
-    end
-    if ensure_slime_runtime() then
+    if vim.bo.filetype == "python" and ensure_slime_runtime() then
       local _, err = instances.initialize(instances.spec())
       if err then vim.notify(err, vim.log.levels.WARN) end
     end
@@ -233,9 +190,6 @@ function M.setup_keymaps()
     silent = true,
     desc = "REPL launch new Slime kitty window (python only)",
   })
-  -- Neopyter <leader>ij / ic / ie are buffer-local (REPL_ROUTING.md matrix);
-  -- installed by the host Neopyter integration on BufEnter.
-
   vim.keymap.set("n", "<leader>rp", M.use_slime_target, {
     silent = true,
     desc = "Use configured Slime REPL target",

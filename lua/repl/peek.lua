@@ -69,9 +69,7 @@ end
 
 -- ===== probes =====
 
---- Escape for embedding in a double-quoted Python literal. Newlines become
---- `\n` ESCAPES, not line breaks: the whole probe has to stay ONE physical
---- line or the REPL executes half of it on the first newline it sees.
+-- Escape line breaks so the probe is one physical line.
 local function py_literal(text)
   local escaped = text:gsub("[\\\"]", "\\%0"):gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t")
   return '"' .. escaped .. '"'
@@ -82,16 +80,10 @@ local function r_literal(text)
   return "'" .. escaped .. "'"
 end
 
---- family -> (expr, path, limit) -> one line of source the REPL can run.
---- The answer file is written under a `.part` name and renamed, so the poller
---- can never read a half-written value.
+-- Publish complete answers by renaming the temporary file.
 local PROBES = {}
 
---- Kept as short as it can be: the REPL echoes whatever is pasted into it, so
---- every character here is scrollback the operator has to read past. The names
---- it binds (`r`, `e`, `p`) are common ones deliberately -- they are bound in
---- the throwaway copy, never the session, and each is read before it is
---- rebound, so peeking `r`, `e` or `p` itself still answers with the session's.
+-- The probe assigns its temporary names in a copy of the user namespace.
 PROBES.python = function(expr, path, limit)
   local code = table.concat({
     "try:",
@@ -346,9 +338,6 @@ local function expression_under_cursor()
   return expr
 end
 
---- The fallback route: paste a probe at the prompt and poll the file it
---- writes. Costs one line of the REPL's scrollback, which is why the socket
---- above is tried first.
 local function paste_probe(context, expr, anchor)
   if not anchor.valid() then return false end
   local path = next_path()
@@ -371,9 +360,7 @@ local function server_socket(context)
   return stat and stat.type == "socket" and path or nil
 end
 
---- Ask the REPL's socket. `on_answer(nil)` means there was nobody home (dead
---- REPL, older REPL started without the server, a peek that outlived its
---- timeout) -- the caller falls back to pasting a probe at the prompt.
+-- A missing answer permits the same captured target's paste probe.
 local function ask_server(path, expr, on_answer)
   local pipe = uv.new_pipe(false)
   local timer = uv.new_timer()

@@ -21,28 +21,11 @@ function M.rest_of_line_from_cursor()
   return rest
 end
 
---- R-SEND-03, shared source-send contract: region and import-block
---- extraction, shared by every REPL backend.
----
---- These moved here out of repl.slime's `config()` closure so the "dap" backend
---- (DAP sidecar backend) can reach them without vim-slime being loaded, and
---- so both backends extract IDENTICAL text: what the debugger runs and what the
---- kitty REPL runs must be the same characters, or a debug send silently means
---- something else than the same keystroke outside a session.
----
---- This module deliberately depends on nothing but the Neovim API.
-
+-- Shared text extraction for Slime and the debugger.
 local VISUAL_MODES = { v = true, V = true, ["\22"] = true }
-
---- `g@` motion kind -> the register type describing the same shape.
 local MOTION_MODE = { char = "v", line = "V", block = "\22" }
 
---- Text between two positions, honouring the SHAPE of the region.
----
---- getregion() is the only reader that gets blockwise right: a rectangle is not
---- "the first line from its start column to the last line's end column", which
---- is what a hand-rolled charwise trim produces, and for a `<C-v>` selection that
---- difference is code the operator did not select being executed.
+-- getregion preserves linewise, characterwise and blockwise shape.
 local function region_text(pos1, pos2, mode)
   local ok, lines = pcall(vim.fn.getregion, pos1, pos2, { type = mode })
   if not ok or type(lines) ~= "table" or #lines == 0 then
@@ -51,11 +34,7 @@ local function region_text(pos1, pos2, mode)
   return table.concat(lines, "\n")
 end
 
---- Text of the visual selection, in every visual MODE.
----
---- While visual mode is still active (an `x` mapping run from a Lua callback) the
---- `'<` / `'>` marks still describe the PREVIOUS selection, so the live ends
---- (`v` and `.`) are read instead; once it has ended, the marks are the record.
+-- Read live visual endpoints until Neovim updates the selection marks.
 function M.visual_selection()
   local mode = vim.fn.mode()
   if VISUAL_MODES[mode] then

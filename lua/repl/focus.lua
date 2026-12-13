@@ -14,16 +14,7 @@ local function focus_kitty_child(binding, callback)
     function(_, err) callback(err) end)
 end
 
---- Front the OS window holding the bound REPL.
----
---- On X11 the preferred command is the compiled helper's `--raise`, which sends
---- the window manager an _NET_ACTIVE_WINDOW message in-process and waits at
---- 0.5ms granularity. `xdotool windowactivate --sync` reaches the same end
---- state but waits in 30ms sleeps, so it bills a full 30ms even when the raise
---- completed in one, and misses several ticks on a real cross-window switch.
---- Measured on Sinclair: ~52ms through the helper against ~115ms through
---- xdotool for the same switch. xdotool stays as the fallback for a host that
---- never built the helper.
+-- Raise an exact X11 window or the Kitty app on macOS.
 local function activate_os_window(binding, callback)
   local sysname = uv.os_uname().sysname
   local command
@@ -53,9 +44,7 @@ local function activate_os_window(binding, callback)
   end
 end
 
---- Focus only the binding already published for the current buffer.
---- No path resolution, target discovery, launch, transcript read, or state-file
---- read is permitted here: this function is the latency-sensitive <M-h> path.
+-- Use the prepared association without terminal discovery.
 function M.focus_ready_target(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   local binding = instances.binding(bufnr)
@@ -120,12 +109,7 @@ end
 function M.resolve(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
 
-  -- A live debug sidecar owns alt+h before anything else does: the kitty REPL
-  -- is not where a stopped frame's names live. Asked through the router's
-  -- `package.loaded` probe, so no debug module is pulled in when nobody is
-  -- debugging. Deliberately broader than `dap_sidecar_owns(family)` used by the
-  -- send keys -- alt+h is "show me the thing I am debugging in", whatever the
-  -- buffer under the cursor happens to be.
+  -- A live sidecar owns focus before Lab or Slime.
   if router.dap_sidecar_live() then
     return { dest = "sidecar", reason = "session_live" }
   end

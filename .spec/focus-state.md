@@ -77,6 +77,7 @@ stale, namespace-mismatched, or fingerprint-mismatched state.
 | Use the cached binding for a warm send. Refresh after a transport failure and retry once only if connection refusal confirms that delivery never began. | `repl.slime.send` |
 | Name a quiet Kitty peek by Kitty PID and child ID. Deliver replies and fallback probes only to the captured association. | `repl.paths.peek_socket`, `repl.peek` |
 | Reap unreachable peek sockets under the listener's lock. An interpreter removes its own socket identity on exit. | `python/repl_peek_server.py` |
+| Register providers and standalone focus, peek and trace mappings at setup. Action dispatch depends only on policy and routing. | `repl.init`, `repl.actions` |
 | Dispatch the debugger's send operator through its Lua module method. | `repl.dap_sidecar_backend.send_operator` |
 | Route source sends to the debugger console only when the live adapter matches the source language. | `repl.router.resolve` |
 | Resolve a launch specification and build the child environment for launches and restarts. | `repl.specs` |
@@ -216,7 +217,7 @@ launch algorithms.
 | `repl.instances.bind_existing` | Selects a compatible existing target | Explicit Bind |
 | `kitty-focus-slime-target` | Relay desktop focus to the publishing editor and register exact pairs for numbered shortcuts | Desktop and Neovim share the same focus action |
 
-`publish_target`, `BufEnter`, and `FocusGained` write state/context only and
+State publication on `BufEnter` and `FocusGained` writes state/context only and
 never create, overwrite, or remove a reverse route. The single explicit
 `claim_route` API is used by changed binds, validated unchanged binds on the
 send path, and `M-h` only after its final child-focus callback succeeds. A

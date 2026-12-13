@@ -106,7 +106,8 @@ function M.start(spec, title, callback)
   local bufname = vim.api.nvim_buf_get_name(0)
   local message = "Launching " .. title .. " for " .. bufname
   vim.notify(message, vim.log.levels.INFO)
-  log("launch " .. title .. " slot=" .. (title:match("%-(%d+)$") or "?") .. " buf=" .. bufname .. " launcher=" .. spec.launcher)
+  local slot = title:match("%-(%d+)$") or "?"
+  log("launch " .. title .. " slot=" .. slot .. " buf=" .. bufname .. " launcher=" .. spec.launcher)
   local child_id, failed
   local stdout, stderr = {}, {}
   local function fail(detail)

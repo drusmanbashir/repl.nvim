@@ -104,16 +104,7 @@ local function managed_ipynb_buffer(path, bufnr)
     and vim.b[bufnr].neopyter_managed_ipynb == true
 end
 
---- R-SEND-03, shared source-send contract: is the debug sidecar the
---- REPL for this buffer right now?
----
---- In production the DAP session and the `[dap-ipython]` console live in a
---- SEPARATE sidecar nvim, so nothing the editor can ask about its OWN dap state
---- answers this; `sidecar.session_live()` is the predicate `<M-h>` already uses
---- for the same question. Binding granularity is one editor nvim <-> its sidecar
---- (the socket path derives from v:servername), which is exactly the granularity
---- slime uses for its kitty REPL: per-nvim, per-family. `package.loaded` rather
---- than `require` so no debug module is pulled in when nobody is debugging.
+-- Inspect the loaded sidecar without starting a debugger.
 function M.dap_sidecar_live()
   local sidecar = package.loaded["dap-sidecar.host.sidecar"]
   if type(sidecar) ~= "table" or type(sidecar.session_live) ~= "function" then
@@ -123,10 +114,6 @@ function M.dap_sidecar_live()
   return ok and live == true
 end
 
---- The live session's adapter type, or nil when there is none or it is not yet
---- known. Same `package.loaded` rule as above, so asking costs nothing when
---- nobody is debugging.
----@return string|nil
 function M.dap_sidecar_adapter()
   local sidecar = package.loaded["dap-sidecar.host.sidecar"]
   if type(sidecar) ~= "table" or type(sidecar.session_adapter_type) ~= "function" then
@@ -139,37 +126,12 @@ function M.dap_sidecar_adapter()
   return kind
 end
 
---- Which families a live sidecar may take a send from, and on what terms.
----
---- EVERY family here names the adapter it needs, and the symmetry is the point:
---- the sidecar has two consoles and `sidecar_repl.select` picks between them
---- from the SESSION, never from the filetype that was sent. Its `auto` branch
---- answers `ipython` for a live Python session and `lua` for a live Lua one,
---- both before reading `args.filetype`. So a buffer handed to the wrong session
---- does not get refused -- it gets EXECUTED in the wrong language. Lua code
---- evaluated as Python, or Python evaluated as Lua.
----
---- The adapter strings are `sidecar_repl`'s own (`is_python` accepts `python`
---- and `debugpy`; `is_lua` is `nlua`), so the two modules cannot disagree about
---- what a language is.
----
---- An UNKNOWN adapter refuses for both. Between a launch being accepted and its
---- `event_initialized`, and on a reused sidecar whose previous run was another
---- language, there is no sound answer -- and the cost of guessing is running
---- code in the wrong interpreter, while the cost of refusing is the ordinary
---- REPL the operator already had.
----
---- `r` is absent: the sidecar has no R console, so an R buffer is never taken
---- from R.nvim or Slime.
+-- An unknown or mismatched adapter cannot evaluate this buffer's code.
 local SIDECAR_FAMILY_ADAPTERS = {
   python = { python = true, debugpy = true },
   lua = { nlua = true },
 }
 
---- May a live sidecar take this buffer's sends? Only when it is running the
---- language this buffer is written in.
----@param family string|nil
----@return boolean
 function M.dap_sidecar_owns(family)
   local accepts = SIDECAR_FAMILY_ADAPTERS[family]
   if not accepts then
@@ -218,21 +180,7 @@ function M.resolve(context)
     return preferred, "configured"
   end
 
-  local seen = {}
-  local candidates = {}
-
-  local function add(name)
-    if name and not seen[name] then
-      seen[name] = true
-      candidates[#candidates + 1] = name
-    end
-  end
-
-  for _, name in ipairs(fallback_order(family)) do
-    add(name)
-  end
-
-  for _, backend in ipairs(candidates) do
+  for _, backend in ipairs(fallback_order(family)) do
     if backend ~= preferred and M.is_connected(backend, resolve_context) then
       return backend, "connected"
     end
@@ -241,15 +189,7 @@ function M.resolve(context)
   return preferred, "configured"
 end
 
---- Restart must follow the configured provider, not a stale kitty bind.
----
---- R-SEND-03: nor a live debug sidecar. "Restart the REPL" means the kitty
---- process the operator owns; the sidecar console is restarted by the debug
---- session, not by <M-R>. `dap_route = false` is what keeps M.resolve's sidecar
---- rule out of every path this function falls through to (R2').
----@param context table|nil
----@return string backend
----@return string reason
+-- Restart follows the configured provider and bypasses the debug sidecar.
 function M.resolve_restart(context)
   context = vim.tbl_extend("force", context or {}, { dap_route = false })
   local bufnr = context.bufnr or vim.api.nvim_get_current_buf()
@@ -280,11 +220,6 @@ function M.resolve_restart(context)
   end
 
   return M.resolve(context)
-end
-
-function M.describe(context)
-  local backend, reason = M.resolve(context)
-  return string.format("%s (%s)", backend, reason)
 end
 
 return M

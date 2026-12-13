@@ -28,24 +28,17 @@ function M.strategy(family)
 end
 
 local function config_path()
-  local config = require("repl.config").get()
-  return config.backend_config or vim.env.NVIM_REPL_BACKEND_CONFIG or vim.g.ub_repl_backend_config or M.default_config_path
+  local configured = require("repl.config").get().backend_config
+  return configured or vim.env.NVIM_REPL_BACKEND_CONFIG or vim.g.ub_repl_backend_config or M.default_config_path
 end
 
 local function normalize_family(value)
-  if type(value) ~= "string" then
-    return nil
-  end
-
+  if type(value) ~= "string" then return nil end
   local normalized = value:lower()
-  if normalized == "r" or normalized == "python" or normalized == "lua" or normalized == "octave" or normalized == "sage" or normalized == "other" then
-    return normalized
-  end
-
-  return nil
+  if families[normalized] or normalized == "other" then return normalized end
 end
 
-local function normalize_engine(value)
+function M.normalize_engine(value)
   if type(value) ~= "string" then
     return nil
   end
@@ -96,28 +89,26 @@ end
 function M.load()
   local config = decode_json_file(config_path())
   local registry = {
-    family_defaults = {},
+    family_defaults = { other = "slime" },
     filetype_backend = {},
     filetype_family = vim.deepcopy(M.filetype_family),
   }
+  for family in pairs(families) do registry.family_defaults[family] = "slime" end
 
   for family, engine in pairs((type(config) == "table" and config.families) or {}) do
     local normalized_family = normalize_family(family)
-    local normalized_engine = normalize_engine(type(engine) == "table" and engine.engine or engine)
+    local normalized_engine = M.normalize_engine(type(engine) == "table" and engine.engine or engine)
     if normalized_family and normalized_engine then
       registry.family_defaults[normalized_family] = normalized_engine
     end
   end
 
-  for family, backend in pairs({ python = "slime", r = "slime", lua = "slime", octave = "slime", sage = "slime", other = "slime" }) do
-    registry.family_defaults[family] = registry.family_defaults[family] or backend
-  end
-
   for _, entry in ipairs(config_entries(config)) do
     if type(entry) == "table" and type(entry.filetype) == "string" then
       local filetype = entry.filetype:lower()
-      local family = normalize_family(entry.family) or registry.filetype_family[filetype] or normalize_family(filetype) or "other"
-      local engine = normalize_engine(entry.engine or entry.backend)
+      local family = normalize_family(entry.family) or registry.filetype_family[filetype]
+        or normalize_family(filetype) or "other"
+      local engine = M.normalize_engine(entry.engine or entry.backend)
 
       registry.filetype_family[filetype] = family
       if engine then
@@ -142,10 +133,6 @@ end
 
 function M.default_backend_for_family(family)
   return M.load().family_defaults[family]
-end
-
-function M.is_repl_filetype(filetype)
-  return M.family_for_filetype(filetype) ~= "other"
 end
 
 return M

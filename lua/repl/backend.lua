@@ -2,15 +2,6 @@ local M = {}
 
 local repl_registry = require("repl.registry")
 
-local family_defaults = {
-  python = "slime",
-  r = "slime",
-  lua = "slime",
-  octave = "slime",
-  sage = "slime",
-  other = "slime",
-}
-
 local family_backends = {
   python = {
     iron = true,
@@ -36,19 +27,6 @@ local family_backends = {
     slime = true,
   },
 }
-
-local function normalize_backend(value)
-  if type(value) ~= "string" then
-    return nil
-  end
-
-  local normalized = value:lower()
-  if normalized == "iron" or normalized == "slime" or normalized == "r_nvim" or normalized == "neopyter" then
-    return normalized
-  end
-
-  return nil
-end
 
 local function normalize_bool(value)
   if type(value) == "boolean" then
@@ -101,13 +79,13 @@ local function backend_allowed_for_family(backend, family)
 end
 
 local function backend_for_family(family, filetype)
-  local override = normalize_backend(vim.g[family_backend_var(family)])
-    or normalize_backend(vim.env[family_backend_env(family)])
+  local override = repl_registry.normalize_engine(vim.g[family_backend_var(family)])
+    or repl_registry.normalize_engine(vim.env[family_backend_env(family)])
 
   if family == "python" then
     override = override
-      or normalize_backend(vim.g.ub_repl_backend)
-      or normalize_backend(vim.env.NVIM_REPL_BACKEND)
+      or repl_registry.normalize_engine(vim.g.ub_repl_backend)
+      or repl_registry.normalize_engine(vim.env.NVIM_REPL_BACKEND)
   end
 
   if backend_allowed_for_family(override, family) then
@@ -121,15 +99,11 @@ local function backend_for_family(family, filetype)
     return registry_backend
   end
 
-  return family_defaults[family] or family_defaults.other
+  return "slime"
 end
 
 function M.registry_default_backend(family)
-  local registry_default = require("repl.registry").default_backend_for_family(family)
-  if registry_default then
-    return registry_default
-  end
-  return family_defaults[family] or family_defaults.other
+  return repl_registry.default_backend_for_family(family) or "slime"
 end
 
 function M.current(bufnr)
@@ -152,7 +126,7 @@ function M.tmux_enabled()
 end
 
 function M.set_current(backend, family)
-  local normalized = normalize_backend(backend)
+  local normalized = repl_registry.normalize_engine(backend)
   if not normalized then
     return false
   end

@@ -1,27 +1,5 @@
 --- Python REPL payload formatting for the slime send path
 --- (`SlimeOverride_EscapeText_python`) and iron's python repl `format`.
---- Battery (run after every change here): bash tests/repl_send_battery.sh
---- Contract — see REPL_ROUTING.md § `M-x` cell-send contract (python).
----
---- Slime path, bracketed paste on (`ipython_text` -> `paste_lines`). Operator
---- rulings 2026-10-02: "DO NOT SKIP LINES TO PASS INTO REPL" -- every source
---- line of the block is sent, blank lines and a bare `if __name__ ==
---- "__main__":` included; <M-x> is a faithful pipe, so IPython ends up as if
---- the file ran top to bottom, blocks split across cells included.
---- * a multi-line body-only block is shifted left by its first code line
----   (outer_dedent); lines that lack that prefix, e.g. col-0 `# SECTION:`
----   comments and col-0 string text, are left alone; one line keeps its indent;
---- * a cell whose NEXT cell starts deeper than it does (repl_cell) is sent
----   without the execution CR: IPython holds the block, and the next payload
----   to the same REPL target continues it with the same shift, then executes;
---- * every other payload ends with the execution CR (self-executes; the CR is
----   a protocol character, never source). IPython judges what is complete.
---- Iron path, typed input without bracketed paste (`ipython_lines`): out of
---- scope for the no-skipped-lines rule (ruling 2026-10-02). It keeps the
---- line-lexical transform that drops blank lines, inserts CRs to close blocks
---- and drops a dangling guard header -- typed input cannot carry them.
---- Known limitation (iron path): line-lexical -- col-0 code-lookalikes inside
---- triple-quoted strings can be misread as guards or comments.
 local M = {}
 
 local cr = "\13"
@@ -39,8 +17,6 @@ end
 
 --- VS Code Jupyter `dedentCode`: strip leading whitespace of the first
 --- non-empty, non-`#` line from every line that still has that prefix.
---- String/body lines at column 0 are left alone (unlike textwrap.dedent).
---- Returns the shifted lines and the prefix removed ("" when none).
 local function outer_dedent(lines)
   local prefix
   for _, line in ipairs(lines) do
@@ -165,12 +141,6 @@ function M.ipython_lines(lines)
 
   -- The payload must self-execute in the REPL (no manual Enter): whenever a
   -- code line was sent, end with the executing CR unless the last line is
-  -- already a bare top-level code statement (which auto-runs on its own
-  -- newline). Covers both an indented block still open at the end AND
-  -- trailing col-0 comment lines (`#SECTION:` tails) following code, since
-  -- closes_indent's comment exception otherwise leaves such trailing
-  -- comments (and the tracked indent_open state) looking "closed" without
-  -- ever emitting the CR that flushes the preceding block.
   if #result == 0 then
     result[1] = cr
   elseif has_code_line and (indent_open or is_comment_line(lines[#lines])) then
@@ -184,10 +154,6 @@ end
 
 -- ---------------------------------------------------------------------------
 -- Slime path: bracketed paste (rulings 2026-10-02). <M-x> is a faithful pipe:
--- IPython should end up as if the file ran top to bottom, blocks split across
--- cells included. Every source line is sent, shifted only as much as IPython
--- needs; IPython judges completeness and errors. vim-slime wraps the payload
--- in ESC[200~ .. ESC[201~ and sends the final newline as a separate Enter.
 
 -- REPL target -> the shift (prefix) of a payload whose block the next payload
 -- continues. One writer: paste_lines; forget() when that REPL is replaced.
@@ -207,11 +173,6 @@ end
 
 --- Bracketed-paste payload for `lines` (every one of them, in order) sent to
 --- REPL `target`. `continued` = the next cell starts deeper than this one
---- (repl.cell.next_cell_continues): the block goes on there, so the
---- payload is sent without the execution CR and the next payload to `target`
---- continues it with the same shift. Otherwise a multi-line block is
---- outer-dedented (a single line keeps its indent; IPython strips it), and
---- the payload ends with the execution CR.
 function M.paste_lines(lines, target, continued)
   local shift = target and held[target]
   local out

@@ -71,10 +71,6 @@ local function context_root(bufnr)
   return nil
 end
 
-function M.context_root(bufnr)
-  return context_root(bufnr)
-end
-
 local function load_config()
   if cache.config then
     return cache.config
@@ -106,12 +102,7 @@ local function write_config(cfg)
   vim.fn.writefile(lines, path)
 end
 
--- nvim/configs/repl-python-envs.json is written with Sinclair's absolute paths. Rather
--- than fork a second Mac config (two sources of truth for which conda env a
--- project uses), translate the code-root prefix to this host's. Exact no-op on
--- Sinclair, where the two roots are the same string -- and without it every Mac
--- buffer fell through to default_env, so `{env}-repl` titles collapsed to
--- `dl-repl` and the env filter could never tell an agent REPL from a dl one.
+-- Translate configured Sinclair project paths to this host's code root.
 local CONFIG_CODE_ROOT = "/home/ub/code"
 
 local function local_code_root()
@@ -186,13 +177,7 @@ local function configured_env_name(root)
   return FALLBACK_ENV
 end
 
---- The conda env EXPLICITLY mapped to a file path, or nil when nothing matches.
----
---- `resolve` folds "unmapped" into `default_env`, which a caller holding no
---- source buffer (the DAP sidecar) cannot tell from a real mapping; it also
---- refuses to answer at all when the env's python is missing. This accessor
---- answers the mapping question only, so the caller can decide between falling
---- back and refusing.
+-- Explicit project mapping for callers without a source buffer.
 function M.env_for_path(path)
   if type(path) ~= "string" or path == "" then
     return nil

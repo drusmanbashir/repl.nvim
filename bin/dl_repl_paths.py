@@ -1,16 +1,5 @@
 #!/usr/bin/env python3
-"""Shell-side port of lua/repl/paths.lua.
-
-Same rules, same outputs. The two implementations are pinned together by
-tests/repl_paths_parity_smoke.sh -- if you change one, change the other in
-the same commit or that test fails.
-
-Importable (``from dl_repl_paths import socket``) and runnable::
-
-    dl_repl_paths.py --json
-    dl_repl_paths.py --get socket:python
-    dl_repl_paths.py --get state_file
-"""
+"""Runtime naming is mirrored by lua/repl/paths.lua and tested for parity."""
 
 from __future__ import annotations
 
@@ -20,34 +9,6 @@ import os
 import platform
 import re
 import sys
-
-# Socket basename per family; mirrors FAMILY_BASE in repl/paths.lua.
-FAMILY_BASE = {
-    "python": "dl-repl",
-    "r": "dl-r-repl",
-    "lua": "dl-lua-repl",
-    "octave": "dl-octave-repl",
-    "sage": "dl-sage-repl",
-}
-
-# Per-family user override. Distinct from DL_REPL_SOCKET, which dl-session-env
-# exports -- a variable the tooling writes cannot also mean "user pinned this".
-FAMILY_OVERRIDE = {
-    "python": "DL_REPL_SOCKET_OVERRIDE",
-    "r": "DL_R_REPL_SOCKET_OVERRIDE",
-    "lua": "DL_LUA_REPL_SOCKET_OVERRIDE",
-    "octave": "DL_OCTAVE_REPL_SOCKET_OVERRIDE",
-    "sage": "DL_SAGE_REPL_SOCKET_OVERRIDE",
-}
-
-# Session-scoped socket exported by mac/dl-session-env; consumed, never written.
-FAMILY_SESSION = {
-    "python": "DL_REPL_SOCKET",
-    "r": "DL_R_REPL_SOCKET",
-    "lua": "DL_LUA_REPL_SOCKET",
-    "octave": "DL_OCTAVE_REPL_SOCKET",
-    "sage": "DL_SAGE_REPL_SOCKET",
-}
 
 FAMILIES = ["python", "r", "lua", "octave", "sage"]
 
@@ -71,12 +32,7 @@ def is_darwin():
 
 
 def runtime_dir():
-    """Runtime directory for sockets and focus state.
-
-    Deliberately does NOT consult TMPDIR: on macOS it is per-login-session, so
-    launchd/cron/ssh contexts resolve a different directory than the GUI
-    session and stop seeing its sockets.
-    """
+    # TMPDIR is private to a login session on macOS.
     return _env("DL_RUNTIME_DIR") or _env("XDG_RUNTIME_DIR") or "/tmp"
 
 
@@ -91,11 +47,6 @@ def uid():
 
 
 def namespace():
-    """Sanitised session namespace, or None.
-
-    Mirrors mac/dl-session-env (`tr -cs 'A-Za-z0-9._-' '-'`, then strip edges).
-    Sinclair has no dl-session-env, so namespaces are Darwin-only.
-    """
     raw = _env("DL_SESSION_NAMESPACE")
     if not raw or not is_darwin():
         return None
@@ -103,42 +54,29 @@ def namespace():
     return safe or None
 
 
-def _socket_for(base, family):
-    if family:
-        override = _env(FAMILY_OVERRIDE.get(family, ""))
-        if override:
-            return override
-        session = _env(FAMILY_SESSION.get(family, ""))
-        if session:
-            return session
-
-    runtime = runtime_dir()
-    if not is_darwin():
-        # Byte-identical to the pre-resolver expression on Sinclair.
-        return f"unix:{runtime}/{base}-kitty.sock"
-
-    name = f"{base}-kitty-{uid()}"
-    ns = namespace()
-    if ns:
-        name = f"{name}-{ns}"
-    return f"unix:{runtime}/{name}.sock"
+def _socket_for(base, variable):
+    pinned = _env(variable + "_OVERRIDE") or _env(variable)
+    if pinned:
+        return pinned
+    name = f"{base}-kitty"
+    if is_darwin():
+        name = f"{name}-{uid()}"
+        ns = namespace()
+        if ns:
+            name = f"{name}-{ns}"
+    return f"unix:{runtime_dir()}/{name}.sock"
 
 
 def socket(family):
-    base = FAMILY_BASE.get(family)
-    if not base:
+    if family not in FAMILIES:
         return None
-    return _socket_for(base, family)
+    suffix = "" if family == "python" else f"-{family}"
+    name = "DL_REPL_SOCKET" if family == "python" else f"DL_{family.upper()}_REPL_SOCKET"
+    return _socket_for(f"dl{suffix}-repl", name)
 
 
 def edit_socket():
-    override = _env("DL_EDIT_SOCKET_OVERRIDE")
-    if override:
-        return override
-    session = _env("DL_EDIT_SOCKET")
-    if session:
-        return session
-    return _socket_for("dl-edit", None)
+    return _socket_for("dl-edit", "DL_EDIT_SOCKET")
 
 
 def state_file():
@@ -153,15 +91,7 @@ def registry_file():
     )
 
 
-# CCC gives every kitty OS window its own control socket (kitty.conf
-# `listen_on unix:/tmp/kitty-focus.sock` -> `kitty-focus.sock-<pid>`; a normal
-# Mac session has several). Probing those lets a REPL pair itself to an agent
-# pane, so they are excluded by name.
-#
-# Excluded by name rather than by requiring a `dl-` prefix: focus resolution
-# must still discover *non-canonical* kitty instances (a plain `regular-r-kitty.sock`
-# holding an R session), which is how a focused non-dl REPL overrides stale
-# family state.
+# CCC control sockets are never REPL candidates.
 SOCKET_EXCLUDES = ("kitty-focus.sock",)
 
 
@@ -233,9 +163,8 @@ def main(argv=None):
     if args.get:
         print(_get(args.get))
         return 0
-    if args.json or True:
-        json.dump(dump(), sys.stdout, sort_keys=True)
-        sys.stdout.write("\n")
+    json.dump(dump(), sys.stdout, sort_keys=True)
+    sys.stdout.write("\n")
     return 0
 
 

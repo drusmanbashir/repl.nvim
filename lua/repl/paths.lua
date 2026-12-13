@@ -1,48 +1,5 @@
--- Single source of truth for REPL runtime paths (sockets, focus state, tmux
--- target) across Mac and Sinclair.
---
--- Before this module the rule was restated in seven places (three Lua, four
--- shell) and they had already drifted: Neovim resolved
--- `unix:/tmp/dl-repl-kitty.sock` on Mac while the launcher created
--- `/tmp/dl-repl-kitty-501.sock`, and focus state was split between `/tmp` and
--- `$TMPDIR`. Every consumer must call this module; the shell side calls the
--- byte-identical port in `bin/dl_repl_paths.py`, pinned by
--- `tests/repl_paths_parity_smoke.sh`.
---
--- Invariant: on Linux every value here is byte-identical to what the old
--- inline expressions produced, so Sinclair is unaffected.
-
+-- Runtime naming is mirrored by bin/dl_repl_paths.py and tested for parity.
 local M = {}
-
--- Socket basename per family. Kept as data so the Python port can mirror it.
-local FAMILY_BASE = {
-	python = "dl-repl",
-	r = "dl-r-repl",
-	lua = "dl-lua-repl",
-	octave = "dl-octave-repl",
-	sage = "dl-sage-repl",
-}
-
--- Per-family user override. Distinct from DL_REPL_SOCKET, which dl-session-env
--- *exports* — a variable the tooling writes cannot also mean "the user pinned
--- this", so the override gets its own name.
-local FAMILY_OVERRIDE = {
-	python = "DL_REPL_SOCKET_OVERRIDE",
-	r = "DL_R_REPL_SOCKET_OVERRIDE",
-	lua = "DL_LUA_REPL_SOCKET_OVERRIDE",
-	octave = "DL_OCTAVE_REPL_SOCKET_OVERRIDE",
-	sage = "DL_SAGE_REPL_SOCKET_OVERRIDE",
-}
-
--- Session-scoped socket exported by mac/dl-session-env, consumed but never
--- written here.
-local FAMILY_SESSION = {
-	python = "DL_REPL_SOCKET",
-	r = "DL_R_REPL_SOCKET",
-	lua = "DL_LUA_REPL_SOCKET",
-	octave = "DL_OCTAVE_REPL_SOCKET",
-	sage = "DL_SAGE_REPL_SOCKET",
-}
 
 M.families = { "python", "r", "lua", "octave", "sage" }
 
@@ -63,13 +20,7 @@ function M.is_darwin()
 	return M.sysname() == "Darwin"
 end
 
---- Runtime directory for sockets and focus state.
----
---- Deliberately does NOT consult TMPDIR. On macOS TMPDIR is per-login-session
---- (`/var/folders/<hash>/T/`), so a launchd, cron or ssh context resolves a
---- different directory than the GUI session and silently stops seeing its
---- sockets. `/tmp` is stable across all of them; uid qualification (below)
---- covers the multi-user case that XDG_RUNTIME_DIR handles on Linux.
+-- TMPDIR is private to a login session on macOS.
 function M.runtime_dir()
 	return env("DL_RUNTIME_DIR") or env("XDG_RUNTIME_DIR") or "/tmp"
 end
@@ -82,10 +33,6 @@ function M.uid()
 	return (vim.uv or vim.loop).getuid()
 end
 
---- Sanitised session namespace, or nil.
---- Mirrors mac/dl-session-env: `tr -cs 'A-Za-z0-9._-' '-'` then strip edges.
---- Sinclair has no dl-session-env, so namespaces are Darwin-only and Linux
---- socket names are unchanged by this feature.
 function M.namespace()
 	local raw = env("DL_SESSION_NAMESPACE")
 	if not raw or not M.is_darwin() then
@@ -99,50 +46,27 @@ function M.namespace()
 	return safe
 end
 
-local function socket_for(base, family)
-	local override = family and env(FAMILY_OVERRIDE[family] or "")
-	if override then
-		return override
+local function socket_for(base, variable)
+	local pinned = env(variable .. "_OVERRIDE") or env(variable)
+	if pinned then return pinned end
+	local name = base .. "-kitty"
+	if M.is_darwin() then
+		name = name .. "-" .. tostring(M.uid())
+		local namespace = M.namespace()
+		if namespace then name = name .. "-" .. namespace end
 	end
-	local session = family and env(FAMILY_SESSION[family] or "")
-	if session then
-		return session
-	end
-
-	local runtime = M.runtime_dir()
-	if not M.is_darwin() then
-		-- Byte-identical to the pre-resolver expression on Sinclair.
-		return "unix:" .. runtime .. "/" .. base .. "-kitty.sock"
-	end
-
-	-- /tmp is shared between users on macOS, so qualify by uid; the namespace
-	-- suffix keeps `dl2`/`dl3` sessions from binding each other's REPLs.
-	local name = base .. "-kitty-" .. tostring(M.uid())
-	local namespace = M.namespace()
-	if namespace then
-		name = name .. "-" .. namespace
-	end
-	return "unix:" .. runtime .. "/" .. name .. ".sock"
+	return "unix:" .. M.runtime_dir() .. "/" .. name .. ".sock"
 end
 
 function M.socket(family)
-	local base = FAMILY_BASE[family]
-	if not base then
-		return nil
-	end
-	return socket_for(base, family)
+	if not vim.list_contains(M.families, family) then return end
+	local suffix = family == "python" and "" or "-" .. family
+	local name = family == "python" and "DL_REPL_SOCKET" or ("DL_" .. family:upper() .. "_REPL_SOCKET")
+	return socket_for("dl" .. suffix .. "-repl", name)
 end
 
 function M.edit_socket()
-	local override = env("DL_EDIT_SOCKET_OVERRIDE")
-	if override then
-		return override
-	end
-	local session = env("DL_EDIT_SOCKET")
-	if session then
-		return session
-	end
-	return socket_for("dl-edit", nil)
+	return socket_for("dl-edit", "DL_EDIT_SOCKET")
 end
 
 function M.peek_dir()
@@ -169,12 +93,7 @@ function M.registry_file()
 		or (M.runtime_dir() .. "/kitty-focus-slime-pair.json")
 end
 
--- CCC gives every kitty OS window its own control socket (kitty.conf
--- `listen_on unix:/tmp/kitty-focus.sock` -> `kitty-focus.sock-<pid>`). Probing
--- those lets a REPL pair itself to an agent pane, so they are excluded by name
--- -- not by requiring a `dl-` prefix, because focus resolution must still find
--- non-canonical kitty instances (a plain `regular-r-kitty.sock` holding an R
--- session), which is how a focused non-dl REPL overrides stale family state.
+-- CCC control sockets are never REPL candidates.
 M.socket_excludes = { "kitty-focus.sock" }
 
 --- Glob patterns for "other kitty sockets worth probing".
