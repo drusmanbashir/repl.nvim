@@ -1,15 +1,6 @@
 #!/usr/bin/env bash
-# Pins the caching contract of lua/repl/kitty_tree.lua.
-#
-# The cache exists because one send_cell asked `kitty @ ls` twice at 50ms each.
-# The rows below pin the four behaviours that make it safe to cache at all:
-# repeated reads hit once, a window absent from a stale tree forces exactly one
-# refresh (or <leader>in would launch a REPL the next lookup denies exists),
-# invalidate() drops the entry, and fresh() never reads the cache.
-#
-# Hermetic: a fake kitty speaks the DCS remote-control protocol over a unix
-# socket and counts requests, so no real kitty or REPL is involved.
-
+# A private Kitty protocol fixture drives the real association API. The fake
+# socket owns a single listing and counts requests; no terminal is launched.
 set -euo pipefail
 
 plugin_root="${REPL_PLUGIN_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -18,17 +9,25 @@ command -v "$nvim_bin" >/dev/null || nvim_bin="/home/ub/scripts/bin/nvim-codex"
 
 tmp="$(mktemp -d)"
 sock="$tmp/fake-kitty.sock"
+export DL_RUNTIME_DIR="$tmp"
+export DL_REPL_SOCKET_OVERRIDE="unix:$sock"
+export DL_FOCUS_SLIME_STATE_FILE="$tmp/focus.json"
 count="$tmp/requests"
+export REPL_LIST_COUNT="$count"
 server_pid=""
 cleanup() { [ -n "$server_pid" ] && kill "$server_pid" 2>/dev/null || true; rm -rf "$tmp"; }
 trap cleanup EXIT
 
 python3 - "$sock" "$count" <<'PY' &
-import json, os, socket, sys
+import json, os, socket, sys, time
 sock_path, count_path = sys.argv[1], sys.argv[2]
-TREE = [{"id": 1, "platform_window_id": 999, "tabs": [{"title": "t",
-         "windows": [{"id": 2, "title": "dl-repl-1"},
-                     {"id": 3, "title": "agent-repl-1"}]}]}]
+TREE = [{
+    "id": 1, "platform_window_id": 999, "wm_name": "dl-repl-1",
+    "tabs": [{"title": "t", "windows": [{
+        "id": 2, "title": "dl-repl-1", "pid": os.getpid(), "created_at": 1,
+        "env": {"KITTY_PID": "200"}, "cmdline": ["ipython"],
+    }]}],
+}]
 srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 srv.bind(sock_path); srv.listen(16)
 open(count_path, "w").write("0")
@@ -40,23 +39,30 @@ while True:
         if not chunk:
             break
         buf += chunk
+    time.sleep(0.07)
     n = int(open(count_path).read() or 0) + 1
     open(count_path, "w").write(str(n))
     body = json.dumps({"ok": True, "data": json.dumps(TREE)}).encode()
-    conn.sendall(b"\x1bP@kitty-cmd" + body + b"\x1b\\")
-    conn.close()
+    try:
+        conn.sendall(b"\x1bP@kitty-cmd" + body + b"\x1b\\")
+    except BrokenPipeError:
+        pass
+    finally:
+        conn.close()
 PY
 server_pid=$!
+export REPL_FIXTURE_PID="$server_pid"
 
 for _ in $(seq 50); do [ -S "$sock" ] && break; sleep 0.1; done
 [ -S "$sock" ] || { echo "FAIL fake kitty never bound $sock"; exit 1; }
 
-KITTY_TREE_TEST_SOCKET="$sock" "$nvim_bin" --headless -u NONE \
-  +"lua package.path='$plugin_root/lua/?.lua;$plugin_root/lua/?/init.lua;' .. package.path" \
-  +"luafile $plugin_root/tests/kitty_tree_cache_smoke.lua" \
-  +qall 2>&1 | tee "$tmp/out"
+"$nvim_bin" --headless -u NONE \
+  --cmd "lua package.path='$plugin_root/lua/?.lua;$plugin_root/lua/?/init.lua;' .. package.path" \
+  -l "$plugin_root/tests/repl_instances_contract.lua" 2>&1 | tee "$tmp/out"
 
 echo "fake kitty served $(cat "$count") request(s)"
 grep -q '^FAIL' "$tmp/out" && exit 1
 grep -q '^OK all' "$tmp/out" || { echo "FAIL: assertions did not run"; exit 1; }
+
+"$nvim_bin" --headless -u NONE -l "$plugin_root/tests/repl_route_exclusivity_contract.lua"
 exit 0

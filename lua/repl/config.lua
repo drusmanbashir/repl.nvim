@@ -36,6 +36,7 @@ function M.setup(opts)
       options[key] = value
     end
   end
+  vim.api.nvim_exec_autocmds("User", { pattern = "ReplSpecInvalidated", modeline = false })
 end
 
 function M.kitty_bin() return vim.env.NVIM_SLIME_KITTY_BIN or options.kitty_bin or "kitty" end

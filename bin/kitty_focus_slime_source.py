@@ -23,45 +23,13 @@ registry_file = registry_arg or dl_repl_paths.registry_file()
 runtime = dl_repl_paths.runtime_dir()
 MAX_STATE_BYTES = 1024 * 1024
 
-FAMILY_BY_SOCKET = {
-    dl_repl_paths.socket(family): family for family in dl_repl_paths.FAMILIES
-}
-
-
-# Shared layer. Bound to local names so every call site below is unchanged.
+REPL_SOCKETS = {dl_repl_paths.socket(family) for family in dl_repl_paths.FAMILIES}
 load_json = dl_kitty.load_json
-process_text = dl_kitty.process_text
-contains_word = dl_kitty.contains_word
-is_python_process = dl_kitty.is_python_process
-is_r_process = dl_kitty.is_r_process
-is_lua_process = dl_kitty.is_lua_process
-is_octave_process = dl_kitty.is_octave_process
 active_window_in_os_window = dl_kitty.active_window_in_os_window
 
 
 def try_kitty_ls(socket):
     return dl_kitty.try_kitty_ls(kitty_bin, socket)
-
-
-def window_matches_family(window, family):
-    if family == "python":
-        matcher = is_python_process
-    elif family == "r":
-        matcher = is_r_process
-    elif family == "lua":
-        matcher = is_lua_process
-    elif family == "octave":
-        matcher = is_octave_process
-    elif family == "sage":
-        matcher = dl_kitty.is_sage_process
-    else:
-        return False
-    if matcher(window):
-        return True
-    for process in window.get("foreground_processes", []):
-        if matcher(process):
-            return True
-    return False
 
 
 def sockets_from_registry(registry):
@@ -84,7 +52,7 @@ def sockets_from_registry(registry):
 
 
 def known_sockets(extra_sockets=None):
-    candidates = set(FAMILY_BY_SOCKET)
+    candidates = REPL_SOCKETS.copy()
     for socket in extra_sockets or ():
         if socket:
             candidates.add(socket)
@@ -197,22 +165,7 @@ def detect_active_target(extra_sockets=None, expected_window_id=None):
                 continue
             if expected_window_id and int(window.get("id") or -1) != expected_window_id:
                 continue
-            family = FAMILY_BY_SOCKET.get(socket)
-            if window_matches_family(window, "sage"):
-                family = "sage"
-            elif window_matches_family(window, "octave"):
-                family = "octave"
-            elif family in ("octave", "sage"):
-                family = None
-            if not family:
-                for candidate in ("python", "r", "lua"):
-                    if window_matches_family(window, candidate):
-                        family = candidate
-                        break
-            if not family:
-                continue
             return {
-                "family": family,
                 "listen_on": socket,
                 "window_id": int(window.get("id")),
                 "platform_window_id": os_window.get("platform_window_id"),

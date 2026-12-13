@@ -1,4 +1,6 @@
 local M = {}
+local backend_policy = require("repl.backend")
+local instances = require("repl.instances")
 
 function M.lab_buffer(path, bufnr)
   if type(path) ~= "string" then
@@ -50,18 +52,9 @@ function M.iron_connected(filetype)
   return meta ~= nil and ll.repl_exists(meta)
 end
 
-function M.slime_connected()
+function M.slime_connected(bufnr)
   if vim.g.slime_target == "kitty" then
-    local cfg = vim.b.slime_config or vim.g.slime_default_config
-    if type(cfg) == "table" then
-      if cfg.listen_on and cfg.listen_on ~= "" then
-        return true
-      end
-      if cfg.window_id and tonumber(cfg.window_id) and tonumber(cfg.window_id) > 0 then
-        return true
-      end
-    end
-    return false
+    return instances.binding(bufnr) ~= nil
   end
 
   local target = vim.g.slime_tmux_repl_target or vim.env.NVIM_SLIME_TMUX_REPL_TARGET
@@ -83,7 +76,7 @@ function M.is_connected(backend, context)
     return M.iron_connected(filetype)
   end
   if backend == "slime" then
-    return M.slime_connected()
+    return M.slime_connected(context.bufnr)
   end
   if backend == "r_nvim" then
     return M.r_nvim_connected()
@@ -193,12 +186,11 @@ end
 ---@return string backend
 ---@return string reason configured|connected|lab|lab_pending|sidecar
 function M.resolve(context)
-  local repl_backend = require("repl")
   context = context or {}
   local bufnr = context.bufnr or 0
   local path = context.path or vim.api.nvim_buf_get_name(bufnr)
   local family = context.family
-    or repl_backend.family_for_filetype(context.filetype or vim.bo.filetype or "")
+    or backend_policy.family_for_filetype(context.filetype or vim.bo.filetype or "")
 
   -- Managed notebooks and explicitly attached percent files belong only to
   -- their Jupyter kernel, even while a matching debug sidecar is live.
@@ -214,14 +206,14 @@ function M.resolve(context)
     return "dap", "sidecar"
   end
 
-  local preferred = context.backend or repl_backend.current()
+  local preferred = context.backend or backend_policy.current(bufnr)
   local resolve_context = vim.tbl_extend("force", context, { family = family, path = path })
 
   if M.is_connected(preferred, resolve_context) then
     return preferred, "connected"
   end
 
-  local registry_default = repl_backend.registry_default_backend(family)
+  local registry_default = backend_policy.registry_default_backend(family)
   if preferred ~= registry_default then
     return preferred, "configured"
   end
@@ -259,12 +251,11 @@ end
 ---@return string backend
 ---@return string reason
 function M.resolve_restart(context)
-  local repl_backend = require("repl")
   context = vim.tbl_extend("force", context or {}, { dap_route = false })
   local bufnr = context.bufnr or vim.api.nvim_get_current_buf()
   local filetype = context.filetype or vim.bo.filetype or ""
-  local configured = context.backend or repl_backend.current()
-  local family = context.family or repl_backend.family_for_filetype(filetype)
+  local configured = context.backend or backend_policy.current(bufnr)
+  local family = context.family or backend_policy.family_for_filetype(filetype)
   if family == "octave" or family == "sage" then
     return "slime", "configured"
   end

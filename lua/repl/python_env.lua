@@ -214,15 +214,14 @@ function M.env_for_path(path)
   }
 end
 
-function M.resolve(root)
-  root = root or context_root(0)
+local function resolve(root, env_name)
   if not root then
     return nil
   end
-  if cache[root] then
-    return cache[root]
+  local key = root .. "\n" .. env_name
+  if cache[key] then
+    return cache[key]
   end
-  local env_name = configured_env_name(root)
   local base = conda_base()
   if not base then
     return nil
@@ -245,12 +244,23 @@ function M.resolve(root)
     ipython = ipython,
     root = root,
   }
-  cache[root] = resolved
+  cache[key] = resolved
   return resolved
 end
 
+function M.resolve(root)
+  if not root then return M.resolve_for_buffer(0) end
+  return resolve(root, configured_env_name(root))
+end
+
+function M.buffer_env_name(bufnr, root)
+  local path = vim.api.nvim_buf_get_name(bufnr or 0)
+  return configured_env_name(path ~= "" and path or root or context_root(bufnr))
+end
+
 function M.resolve_for_buffer(bufnr)
-  return M.resolve(context_root(bufnr))
+  local root = context_root(bufnr)
+  return resolve(root, M.buffer_env_name(bufnr, root))
 end
 
 function M.python_path(root)
@@ -270,11 +280,7 @@ function M.ipython_cmd(root)
 end
 
 function M.env_name(root)
-  root = root or context_root(0)
-  if not root then
-    return FALLBACK_ENV
-  end
-  return configured_env_name(root)
+  return root and configured_env_name(root) or M.buffer_env_name(0)
 end
 
 function M.repl_title_base(root)
@@ -389,6 +395,7 @@ end
 
 function M.reload()
   cache = {}
+  vim.api.nvim_exec_autocmds("User", { pattern = "ReplSpecInvalidated", modeline = false })
 end
 
 return M

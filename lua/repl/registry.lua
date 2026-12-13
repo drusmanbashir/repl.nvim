@@ -15,6 +15,18 @@ M.filetype_family = {
   sage = "sage",
 }
 
+local families = {
+  python = { label = "IPython", class = "ipython-repl", restart = "process" },
+  r = { label = "R", title = "dl-r-repl" },
+  lua = { label = "lua", title = "dl-lua-repl" },
+  octave = { label = "Octave", title = "dl-octave-repl", restart = "prompt", kitty_only = true },
+  sage = { label = "SageMath", title = "dl-sage-repl", restart = "prompt", kitty_only = true },
+}
+
+function M.strategy(family)
+  return families[family]
+end
+
 local function config_path()
   local config = require("repl.config").get()
   return config.backend_config or vim.env.NVIM_REPL_BACKEND_CONFIG or vim.g.ub_repl_backend_config or M.default_config_path

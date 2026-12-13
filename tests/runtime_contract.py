@@ -31,10 +31,24 @@ class RuntimeContract(unittest.TestCase):
         self.kitty = self.work / "kitty"
         self.kitty.write_text(
             "#!/usr/bin/env python3\n"
-            "import json, os, sys\n"
+            "import json, os, socket, sys\n"
+            "from pathlib import Path\n"
             "args = sys.argv[1:]\n"
             "with open(os.environ['REPL_TEST_LOG'], 'a') as f: f.write(json.dumps(args) + '\\n')\n"
-            "if args[0] == '@': sys.exit(1 if '--match' in args or os.environ.get('REPL_TEST_COLD') else 0)\n"
+            "marker = Path(os.environ['REPL_TEST_LOG'] + '.cold')\n"
+            "if '--listen-on' in args:\n"
+            "    path = args[args.index('--listen-on') + 1].removeprefix('unix:')\n"
+            "    with socket.socket(socket.AF_UNIX) as k: k.bind(path)\n"
+            "    marker.touch()\n"
+            "elif 'ls' in args:\n"
+            "    title = os.environ['DL_REPL_WINDOW_TITLE']\n"
+            "    children = [{'id': 29, 'title': title}]\n"
+            "    if marker.exists() or os.environ.get('REPL_TEST_EXISTING'):\n"
+            "        print(json.dumps([{'wm_name': title, 'tabs': [{'windows': children}]}]))\n"
+            "    else:\n"
+            "        print('[]')\n"
+            "elif 'launch' in args:\n"
+            "    print('29')\n"
         )
         self.kitty.chmod(0o755)
 
@@ -77,7 +91,8 @@ class RuntimeContract(unittest.TestCase):
             executable = directory / "ipython"
             executable.write_text(
                 "#!/usr/bin/env python3\n"
-                "import json, os, sys\n"
+                "import json, os, socket, sys\n"
+            "from pathlib import Path\n"
                 f"source = {source!r}\n"
                 "open(os.environ['IPYTHON_CAPTURE'], 'w').write(json.dumps({'source': source, 'argv': sys.argv[1:], 'path': os.environ['PATH'], 'pinned': os.environ['NVIM_SLIME_IPYTHON_EXECUTABLE']}))\n"
             )
@@ -103,7 +118,8 @@ class RuntimeContract(unittest.TestCase):
         fake_ipython = self.work / "ipython"
         fake_ipython.write_text(
             "#!/usr/bin/env python3\n"
-            "import json, os, sys\n"
+            "import json, os, socket, sys\n"
+            "from pathlib import Path\n"
             "open(os.environ['IPYTHON_CAPTURE'], 'w').write(json.dumps({'argv': sys.argv[1:], 'role': os.environ['DL_ROLE']}))\n"
         )
         fake_ipython.chmod(0o755)
@@ -179,7 +195,8 @@ class RuntimeContract(unittest.TestCase):
         placement.chmod(0o755)
         env = self.environment(DL_REPL_PLACE_WINDOW=str(placement))
         proc = subprocess.run([str(LAUNCH)], env=env, check=True, capture_output=True, text=True, timeout=10)
-        self.assertIn("--listen-on", self.calls()[-1])
+        self.assertIn("--listen-on", self.calls()[0])
+        self.assertEqual(proc.stdout.strip(), "29")
         self.assertEqual(len(proc.stderr.splitlines()), 1, proc.stderr)
         self.assertIn("malformed geometry", proc.stderr)
 
@@ -205,9 +222,9 @@ class RuntimeContract(unittest.TestCase):
     def test_lua_cold_launch_does_not_route_through_python(self):
         self.socket_path.unlink()
         env = self.environment(DL_REPL_FAMILY="lua", DL_REPL_COMMAND="lua")
-        subprocess.run([str(LAUNCH)], env=env, check=True)
-        launch = self.calls()[-1]
-        self.assertEqual(len(self.calls()), 1)
+        proc = subprocess.run([str(LAUNCH)], env=env, check=True, capture_output=True, text=True)
+        launch = self.calls()[0]
+        self.assertEqual(proc.stdout.strip(), "29")
         self.assertIn("--listen-on", launch)
         self.assertEqual(launch[launch.index("-lc") + 1], "export KITTY_SHELL_INTEGRATION=no-title; exec lua")
         if os.uname().sysname == "Darwin":
@@ -216,6 +233,12 @@ class RuntimeContract(unittest.TestCase):
             self.assertIn("--class", launch)
         self.assertNotIn("start-ipython", " ".join(launch))
         self.assertNotIn("NVIM_REPL_COMMAND=", " ".join(launch))
+
+    def test_existing_title_returns_exact_child_without_launch(self):
+        env = self.environment(REPL_TEST_EXISTING="1")
+        proc = subprocess.run([str(LAUNCH)], env=env, check=True, capture_output=True, text=True)
+        self.assertEqual(proc.stdout.strip(), "29")
+        self.assertTrue(all("launch" not in args for args in self.calls()))
 
     def test_python_warm_launch_forwards_only_explicit_custom_command(self):
         env = self.environment(

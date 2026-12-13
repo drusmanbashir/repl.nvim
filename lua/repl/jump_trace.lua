@@ -1,23 +1,8 @@
 local M = {}
 local kitty_rpc = require("repl.kitty_rpc")
 local uv = vim.uv
-local active_slime_kitty_target = nil
-
-vim.api.nvim_create_autocmd("User", {
-  pattern = "ReplChanged",
-  callback = function(args)
-    local data = args.data or {}
-    if data.backend == "slime" and data.target == "kitty" and data.family == "python" then
-      active_slime_kitty_target = {
-        bufnr = args.buf,
-        listen_on = data.listen_on,
-        window_id = tonumber(data.window_id),
-      }
-    elseif data.backend ~= "slime" or data.family == "python" then
-      active_slime_kitty_target = nil
-    end
-  end,
-})
+local instances = require("repl.instances")
+local policy = require("repl.backend")
 
 -- ===== utils =====
 local function strip_ansi(s) return (s:gsub("\27%[[0-9;]*m", "")) end
@@ -37,89 +22,25 @@ local function resolve_path(path)
   return path
 end
 
-local function current_backend()
-  local ok, repl_backend = pcall(require, "repl")
-  if ok and type(repl_backend.current) == "function" then
-    return repl_backend.current()
-  end
-  return "slime"
-end
-
-local function tmux_repl_target()
-  return vim.g.slime_tmux_repl_target or vim.env.NVIM_SLIME_TMUX_REPL_TARGET or "dlmain:1"
-end
-
 local function capture_tmux_repl_lines()
   if vim.fn.executable("tmux") ~= 1 then return nil end
-  local function ipython_pane(target)
-    local lines = vim.fn.systemlist({ "tmux", "list-panes", "-t", target, "-F", "#{pane_id}\t#{pane_current_command}\t#{pane_start_command}" })
-    for _, line in ipairs(lines) do
-      local pane, cmd, start = line:match("^([^\t]+)\t([^\t]*)\t(.*)$")
-      start = start or ""
-      if cmd == "ipython" or start:match("/ipython\\") or start:match('/ipython["%s]') or start:match("/ipython$") then return pane end
-    end
-  end
-
-  local pane = ipython_pane(tmux_repl_target()) or ipython_pane(":repl")
-  if not pane then return nil end
+  local pane, cmd, start = require("repl.slime").tmux_repl_pane()
+  if not pane or not require("repl.slime").is_ipython_pane(cmd .. " " .. start) then return nil end
   local lines = vim.fn.systemlist({ "tmux", "capture-pane", "-t", pane, "-p", "-S", "-5000" })
   if vim.v.shell_error == 0 and #lines > 0 then return lines end
-  return nil
-end
-
-local function bound_kitty_pair(family)
-  local config = vim.b.slime_config
-  if not config or config.family ~= family then
-    local cached = active_slime_kitty_target
-    config = family == "python" and cached and cached.bufnr == vim.api.nvim_get_current_buf() and cached
-  end
-  if config and config.listen_on and config.listen_on ~= "" and tonumber(config.window_id) then
-    return config.listen_on, tonumber(config.window_id)
-  end
 end
 
 local function capture_kitty_repl_lines()
-  local family = (function()
-    local ok, repl_backend = pcall(require, "repl")
-    if ok and type(repl_backend.family_for_filetype) == "function" then
-      return repl_backend.family_for_filetype(vim.bo.filetype or "")
-    end
-    return "python"
-  end)()
-
-  local listen_on, window_id = bound_kitty_pair(family)
-  if not window_id then
-    -- Discover-only: bind existing env-matching REPL. Never launch / type start_command.
-    local ok, repl_backend = pcall(require, "repl")
-    if ok and type(repl_backend.discover_slime_target) == "function" then
-      pcall(repl_backend.discover_slime_target)
-    end
-    listen_on, window_id = bound_kitty_pair(family)
+  local record = instances.binding() or instances.bind_existing(instances.spec())
+  if not record then
+    error("Cannot jump from slime kitty traceback: select an existing Slime Kitty target first.")
   end
-
-  if not listen_on or listen_on == "" then
-    error("Cannot jump from slime kitty traceback: missing kitty listen socket. Select a slime kitty target first.")
-  end
-  if not window_id then
-    error("Cannot jump from slime kitty traceback: missing slime kitty window id. Select a slime kitty target first.")
-  end
-
-  local text, err = kitty_rpc.get_text(listen_on, window_id, "all")
-  if not text then
-    error(("Cannot jump from slime kitty traceback: kitty get-text failed for window id %s on %s: %s"):format(window_id, listen_on, err))
-  end
-  if text == "" then
-    error(("Cannot jump from slime kitty traceback: kitty window id %s on %s returned no text."):format(window_id, listen_on))
+  local text, err = kitty_rpc.get_text(record.listen_on, record.window_id, "all")
+  if not text or text == "" then
+    error(("Cannot read Kitty output for child %s on %s: %s"):format(
+      record.window_id, record.listen_on, err or "no output"))
   end
   return vim.split(text, "\n", { plain = true })
-end
-
-local function in_tmux()
-  local ok, repl_backend = pcall(require, "repl")
-  if ok and type(repl_backend.tmux_enabled) == "function" then
-    return repl_backend.tmux_enabled()
-  end
-  return vim.env.TMUX ~= nil and vim.env.TMUX ~= ""
 end
 
 -- ===== parsing =====
@@ -231,20 +152,20 @@ local function capture_window_repl_lines()
 end
 
 local function find_best_repl_source()
-  local backend = current_backend()
+  local backend = policy.current()
 
   if backend == "slime" then
     local target = vim.g.slime_target or vim.env.NVIM_SLIME_TARGET or "tmux"
     if target == "kitty" then
       return capture_kitty_repl_lines()
     end
-    if in_tmux() then
+    if policy.tmux_enabled() then
       return capture_tmux_repl_lines() or capture_window_repl_lines()
     end
     return capture_window_repl_lines()
   end
 
-  return capture_window_repl_lines() or (in_tmux() and capture_tmux_repl_lines() or nil)
+  return capture_window_repl_lines() or (policy.tmux_enabled() and capture_tmux_repl_lines() or nil)
 end
 
 -- ===== newest error =====

@@ -4,26 +4,29 @@ local paths = require("repl.paths")
 local python_env = require("repl.python_env")
 local project_paths = require("repl.python.project_paths")
 
-local titles = { r = "dl-r-repl", lua = "dl-lua-repl", octave = "dl-octave-repl", sage = "dl-sage-repl" }
+local registry = require("repl.registry")
 
-function M.resolve(family, backend)
+function M.resolve(family, backend, bufnr)
+  local strategy = registry.strategy(family)
   local language = config.language(family) or config.language("python")
   local python = family == "python"
-  local env = family ~= "octave" and family ~= "sage" and python_env.resolve_for_buffer(0) or nil
+  local env = family ~= "octave" and family ~= "sage" and python_env.resolve_for_buffer(bufnr or 0) or nil
+  local env_name = env and env.env_name or (python and python_env.buffer_env_name(bufnr) or nil)
   local title = language.title
-    or (python and python_env.repl_title_base() or titles[family] or "repl-" .. family)
+    or (python and env_name .. "-repl"
+      or strategy and strategy.title or "repl-" .. family)
   local spec = {
     family = family,
     backend = backend or "slime",
     namespace = paths.namespace() or "",
-    env_name = env and env.env_name,
+    env_name = env_name,
     env_prefix = env and env.prefix,
     executable = env and env.ipython,
     project_root = env and env.root,
     launcher = language.launcher or config.root() .. "/bin/repl-launch",
     listen_on = language.listen_on or paths.socket(family),
     title = title,
-    window_class = language.window_class or (python and "ipython-repl" or title),
+    window_class = language.window_class or strategy and strategy.class or title,
     start_command = language.command,
   }
   if python then
@@ -55,7 +58,7 @@ function M.child_env(spec, title)
   env.NVIM_REPL_ENVS_CONFIG = config.get().python_envs
   env.NVIM_SLIME_IPYTHON_EXECUTABLE = spec.family == "python" and spec.executable or nil
   if spec.family ~= "octave" and spec.family ~= "sage" then
-    env.PYTHONPATH = project_paths.prepend_for(python_env.context_root(0), env.PYTHONPATH)
+    env.PYTHONPATH = project_paths.prepend_for(spec.project_root, env.PYTHONPATH)
   end
   if title then
     env.DL_REPL_FAMILY = spec.family

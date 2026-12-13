@@ -4,15 +4,6 @@
 
 local M = {}
 
---- Binding and quitting belong to the configured terminal backend.
---- Actions that send source text stay with the debugger.
-local PASSTHROUGH_ACTIONS = {
-	"use_repl_target",
-	"quit_repl",
-}
-
-local registered = false
-
 local function notify(message, level)
 	vim.notify(message, level or vim.log.levels.WARN)
 end
@@ -65,16 +56,6 @@ end
 local function arm_operator()
 	vim.o.operatorfunc = "v:lua.require'repl.dap_sidecar_backend'.send_operator"
 	return "g@"
-end
-
---- Hand one action back to the configured (kitty) backend. `dap_route = false`
---- is what stops repl_router choosing this backend again and recursing.
-local function passthrough(action_id)
-	return function(context)
-		local repl_actions = require("repl.actions")
-		local ctx = vim.tbl_extend("force", context or repl_actions.current_context(), { dap_route = false })
-		return repl_actions.run(action_id, ctx)
-	end
 end
 
 local function send_cell(move_after_send)
@@ -136,7 +117,7 @@ local function buffer_text(last_line)
 	return table.concat(vim.api.nvim_buf_get_lines(0, 0, last_line or -1, false), "\n")
 end
 
-local ACTIONS = {
+M.actions = {
 	send_selection = send_selection,
 	send_line = function()
 		if send(vim.api.nvim_get_current_line()) then
@@ -179,28 +160,6 @@ local ACTIONS = {
 	end,
 	send_until_cursor = function()
 		send(buffer_text(vim.fn.line(".")))
-	end,
-}
-
---- Readiness needs no vim-slime. Restarts resolve separately and never use dap.
-function M.ensure()
-	if registered then
-		return true
-	end
-	local actions = vim.tbl_extend("force", {}, ACTIONS)
-	for _, action_id in ipairs(PASSTHROUGH_ACTIONS) do
-		actions[action_id] = passthrough(action_id)
-	end
-	require("repl.actions").register_backend("dap", actions)
-	registered = true
-	return true
-end
-
-M._test = {
-	actions = ACTIONS,
-	passthrough_actions = PASSTHROUGH_ACTIONS,
-	reset = function()
-		registered = false
 	end,
 }
 

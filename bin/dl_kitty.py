@@ -15,9 +15,6 @@ its own Oracle coverage -- these are real differences, not oversights:
   - `raise_os_window`   source bounds the xdotool/osascript call (`timeout=2`)
                         and guards a missing platform id; target still uses an
                         unbounded `check_call`.
-  - `window_matches_family`
-                        target additionally accepts an R window by title
-                        (`is_r_window`); source matches on process text only.
   - `focus_window`      source writes the kitty command over one already-open
                         AF_UNIX connection (the change that took `<M-l>` from
                         ~430ms to ~95ms); target still spawns `kitty @`.
@@ -32,7 +29,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 
 # ---------------------------------------------------------------------------
@@ -101,78 +97,7 @@ def try_kitty_ls(kitty_bin, socket):
 
 
 # ---------------------------------------------------------------------------
-# Process identification
-# ---------------------------------------------------------------------------
-
-
-def process_text(process):
-    """Flatten whatever argv-ish keys kitty reported into one searchable string."""
-    if not isinstance(process, dict):
-        return str(process or "")
-    parts = []
-    for key in ("cmdline", "argv", "command", "cmd", "exe"):
-        if key not in process:
-            continue
-        value = process[key]
-        if isinstance(value, list):
-            parts.append(" ".join(str(item) for item in value))
-        else:
-            parts.append(str(value))
-    return " ".join(parts)
-
-
-def contains_word(text, word):
-    """Whole-word match. `R` must not match `Rscript`, `PATH` or `/usr/R6/bin`."""
-    return re.search(r"(^|[^A-Za-z0-9_])" + re.escape(word) + r"($|[^A-Za-z0-9_])", text) is not None
-
-
-def is_python_process(process):
-    return not is_sage_process(process) and "ipython" in process_text(process)
-
-
-def is_r_process(process):
-    text = process_text(process)
-    return contains_word(text, "R") or contains_word(text, "arf") or contains_word(text, "radian")
-
-
-def is_lua_process(process):
-    text = process_text(process)
-    return contains_word(text, "lua") or contains_word(text, "luajit")
-
-
-def process_argvs(process):
-    for key in ("cmdline", "argv", "command", "cmd", "exe"):
-        value = process.get(key)
-        argv = value if isinstance(value, list) else str(value or "").split()
-        if argv:
-            yield os.path.basename(argv[0]), argv[1:]
-
-
-def is_octave_process(process):
-    for name, args in process_argvs(process):
-        name = re.sub(r"-[0-9][0-9.]*$", "", name)
-        if name in ("octave", "octave-cli") or (name == "octave-gui" and "--no-gui" in args):
-            return True
-    return False
-
-
-def is_sage_process(process):
-    programs = ("sage", "sage-ipython")
-    modules = ("sage", "sage.cli", "sage.cli.__main__")
-    for name, args in process_argvs(process):
-        if name in programs:
-            return True
-        if not re.fullmatch(r"python[0-9.]*", name) or not args:
-            continue
-        if os.path.basename(args[0]) in programs:
-            return True
-        if len(args) > 1 and args[0] == "-m" and args[1] in modules:
-            return True
-    return False
-
-
-# ---------------------------------------------------------------------------
-# Window resolution
+# Kitty child identity
 # ---------------------------------------------------------------------------
 
 

@@ -67,8 +67,11 @@ stale, namespace-mismatched, or fingerprint-mismatched state.
 
 | Rule | Owner |
 | --- | --- |
-| Register the two vim-slime hooks once and dispatch through module methods. Use `M._setup` for provider readiness. | `repl.slime.setup` |
-| Resolve the Kitty child by the supplied socket and child ID before publishing a ready focus binding. | `repl.focus.resolve_target` |
+| Register the vim-slime hooks once and dispatch through module methods. Use `M._setup` for provider readiness. | `repl.slime.setup` |
+| Confirm the interpreter in the exact Kitty child returned by the launcher. | `repl.kitty_launch` |
+| Keep one inventory of Kitty processes and buffer memberships. Seed at the first eligible filetype, refresh on focus and send failure, and discard obsolete replies. | `repl.instances` |
+| Project the active association to the buffer and disk. Skip identical commits and reconfirm the disk owner on FocusGained. | `repl.focus_state.publish` |
+| Dispatch focus from the current association, with sidecar and Lab precedence. | `repl.focus.focus` |
 | Dispatch the debugger's send operator through its Lua module method. | `repl.dap_sidecar_backend.send_operator` |
 | Route source sends to the debugger console only when the live adapter matches the source language. | `repl.router.resolve` |
 | Resolve a launch specification and build the child environment for launches and restarts. | `repl.specs` |
@@ -92,8 +95,8 @@ stale, namespace-mismatched, or fingerprint-mismatched state.
 
 ### Buffer-derived: publish before `<M-h>`
 
-Compute on `FileType`/`BufEnter`, project/environment mapping reload, backend
-change, and namespace change:
+Compute on `FileType` and project/environment, backend, cwd and namespace invalidation.
+`BufEnter` uses the cached specification:
 
 - buffer path, filetype, project root;
 - REPL family and configured backend;
@@ -114,7 +117,8 @@ starting Python to rediscover policy.
 
 | Event | Recompute | Preserve |
 | --- | --- | --- |
-| `FileType`, `BufEnter`, `BufFilePost`, or `DirChanged` | Source fields and full `repl_spec` | Binding only when the new fingerprint matches |
+| `FileType`, `BufFilePost` or `DirChanged` | Source fields and full `repl_spec` | Membership only when the new fingerprint matches |
+| `BufEnter` | Differential projection of cached specification | Same-fingerprint inheritance records membership without creating a pair or claiming a route |
 | Environment-pairing config reload | Environment, executable, title, launcher/start command, fingerprint | Source identity |
 | Backend toggle | Backend and fingerprint | Target identity only as dormant history; active binding becomes unbound unless compatible Slime is explicitly rebound |
 | Namespace/session change | Namespace, socket, fingerprint, source identity | Nothing from the foreign namespace |
@@ -162,24 +166,28 @@ or launch a second REPL from `<M-h>`.
 
 ### Initialize a new REPL
 
-Owner: `launch_new_repl`-style command (`<leader>in` for Python Slime).
+Owner: `repl.instances.initialize` (`<leader>in` for Python Slime).
+
+A custom launcher must emit one positive Kitty child ID for a new window or an
+exact existing-title match, followed by a newline. Use stderr for diagnostics.
+The editor confirms that child’s interpreter and Kitty identity on the configured
+socket before binding.
 
 1. Read the active `repl_spec`.
 2. Launch the specified kitty window/process.
-3. Wait for the exact environment-scoped title and process.
+3. Confirm the reported child ID and interpreter.
 4. Pass the resulting identity to Bind.
 
 ### Bind an existing REPL
 
-Owner: explicit select/discover path (`<leader>it`, `<leader>rp`, or the
-documented discover-only consumer).
+Owner: `repl.instances.bind_existing` (`<leader>it`, Kitty `:SlimeConfig` and traceback).
 
 1. Read the active `repl_spec`.
 2. Discover only matching socket/title/family/environment targets.
 3. Select when multiple matches exist.
 4. Validate and publish a `ready` binding with the same fingerprint.
 
-Bind never starts a process. Initialize may call Bind after creation.
+Bind selects an existing interpreter. Ensure (`<leader>rp` and sends) reuses the bound instance, selects a compatible instance or initializes one.
 
 ### Focus an already-bound REPL
 
@@ -196,13 +204,11 @@ launch algorithms.
 | `repl_python_env.context_root` / `resolve_for_buffer` | Project and conda environment resolution | Buffer-context producer; compute once per invalidation |
 | `repl.specs.resolve` | Title, socket, launcher, executable/start command | Produce `repl_spec` from one environment resolution |
 | `repl_backend.current` / `set_current` | Family backend policy and transitions | Producer plus invalidation trigger |
-| `repl_focus.publish_target` | Public state/context publication interface; source and optional target | Delegates only the atomic main-state write to `repl_focus_state` |
-| `repl_focus.claim_route` | Explicit reverse-route ownership interface | Delegates the one atomic route write to `repl_focus_state.claim_route` |
-| `slime.publish_active_slime_focus_target` | Publishes on `BufEnter`/`FocusGained` | Publish complete buffer spec, then overlay any matching binding |
-| `slime.bind_kitty_repl` | Stores selected target and emits `ReplChanged` | Sole ready-binding publisher |
-| `slime.register_kitty_repl` | Ensure/discover/start/select mixture | Split Initialize from Bind |
-| `slime.launch_new_repl` | Explicit new-window creation | Initialize, then Bind |
-| `slime.discover_kitty_repl_target` | Existing-target discovery without launch | Bind |
+| `repl.focus_state.publish` | Projects the active spec and inventory member | Sole writer of active buffer and JSON projections |
+| `repl.focus_state.claim_route` | Writes the target’s reverse ownership record | Used by binds, sends and the successful focus callback |
+| `repl.instances.ensure` | Uses a matching association or creates one | Normal send and explicit Ensure |
+| `repl.instances.initialize` | Creates a Kitty window | Explicit Initialize |
+| `repl.instances.bind_existing` | Selects a compatible existing target | Explicit Bind |
 | `kitty-focus-slime-target` | Relay desktop focus to the publishing editor and register exact pairs for numbered shortcuts | Desktop and Neovim share the same focus action |
 
 `publish_target`, `BufEnter`, and `FocusGained` write state/context only and

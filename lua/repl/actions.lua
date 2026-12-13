@@ -1,4 +1,11 @@
 local M = {}
+local policy = require("repl.backend")
+local router = require("repl.router")
+local loaders = {}
+
+function M.register_loader(name, load)
+  loaders[name] = load
+end
 
 M.index = {
   { id = "send_selection", mode = "x", lhs = "<M-e>", desc = "REPL Send Selection" },
@@ -92,18 +99,9 @@ function M.backend_registered(name)
 end
 
 function M.current_context()
-  local ok, repl_backend = pcall(require, "repl")
-  local filetype = vim.bo.filetype or ""
-  local family = "other"
-  local configured = "slime"
-
-  if ok and type(repl_backend.family_for_filetype) == "function" then
-    family = repl_backend.family_for_filetype(filetype)
-  end
-  if ok and type(repl_backend.current) == "function" then
-    configured = repl_backend.current()
-  end
-
+  local filetype = vim.bo.filetype
+  local family = policy.family_for_filetype(filetype)
+  local configured = policy.current()
   return {
     backend = configured,
     family = family,
@@ -114,33 +112,24 @@ function M.current_context()
 end
 
 function M.resolve_backend(context)
-  local ok, repl_router = pcall(require, "repl.router")
-  if ok and type(repl_router.resolve) == "function" then
-    return repl_router.resolve(context)
-  end
-  return context.backend, "configured"
+  return router.resolve(context)
 end
 
 function M.run(action_id, context)
   context = context or M.current_context()
+  if action_id == "use_repl_target" or action_id == "quit_repl" then
+    context = vim.tbl_extend("force", context, { dap_route = false })
+  end
   local backend
   if action_id == "restart_repl" then
-    local ok_router, repl_router = pcall(require, "repl.router")
-    if ok_router and type(repl_router.resolve_restart) == "function" then
-      backend = select(1, repl_router.resolve_restart(context))
-    else
-      backend = select(1, M.resolve_backend(context))
-    end
+    backend = router.resolve_restart(context)
   else
-    backend = select(1, M.resolve_backend(context))
+    backend = router.resolve(context)
   end
 
-  local repl_backend = require("repl")
-  if type(repl_backend.ensure_backend_ready) == "function" and not repl_backend.ensure_backend_ready(backend) then
-    vim.notify(
-      string.format("REPL backend %s is not ready", tostring(backend)),
-      vim.log.levels.WARN
-    )
+  local load = loaders[backend]
+  if load and not load() then
+    vim.notify("REPL backend " .. backend .. " is not ready", vim.log.levels.WARN)
     return ""
   end
 

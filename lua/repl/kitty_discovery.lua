@@ -1,191 +1,143 @@
 local M = {}
+local rpc = require("repl.kitty_rpc")
+local registry = require("repl.registry")
 
-local function window_process_matcher(matches_argv)
-  local function matches_process(process)
-    for _, key in ipairs({ "cmdline", "argv", "command", "cmd", "exe" }) do
-      local value = process[key]
-      local argv = type(value) == "table" and value
-        or type(value) == "string" and vim.split(value, "%s+", { trimempty = true })
-      if argv and argv[1] and matches_argv(vim.fs.basename(argv[1]), argv) then
-        return true
-      end
-    end
-    return false
-  end
-
-  return function(window)
-    return matches_process(window) or vim.iter(window.foreground_processes or {}):any(matches_process)
-  end
-end
-
+local r_programs = { R = true, arf = true, radian = true }
 local sage_programs = { sage = true, ["sage-ipython"] = true }
 local sage_modules = { sage = true, ["sage.cli"] = true, ["sage.cli.__main__"] = true }
 
-M.window_process_matchers = {
-  octave = window_process_matcher(function(name, argv)
-    name = name:gsub("%-%d[%d.]*$", "")
-    return name == "octave" or name == "octave-cli"
-      or (name == "octave-gui" and vim.list_contains(argv, "--no-gui"))
-  end),
-  sage = window_process_matcher(function(name, argv)
-    if sage_programs[name] then return true end
-    if not name:match("^python[%d.]*$") or not argv[2] then return false end
-    return sage_programs[vim.fs.basename(argv[2])] == true
-      or (argv[2] == "-m" and sage_modules[argv[3]] == true)
-  end),
-}
-
-local function nonempty(value)
-  if type(value) == "string" and value ~= "" then
-    return value
-  end
-  return nil
-end
-
-
-function M.repl_title_matches(candidate, base_title)
-  if type(candidate) ~= "string" or candidate == "" then
-    return false
-  end
-  if candidate == base_title then
-    return true
-  end
-  local escaped = vim.pesc(base_title)
-  return candidate:match("^" .. escaped .. "%-%d+$") ~= nil
-    or candidate:match("^" .. escaped .. "%s+%d+$") ~= nil
-end
-
--- Class match finds every ipython-repl; keep only titles for current env (`{env}-repl`).
-function M.filter_windows_matching_env(windows, base_title, sage_socket, sage_class)
-  local out = {}
-  for _, window in ipairs(windows or {}) do
-    local context = window._ub_repl_context or {}
-    if M.repl_title_matches(context.window_title, base_title)
-      or M.repl_title_matches(context.os_window_name, base_title)
-      or (sage_socket and context.listen_on == sage_socket and context.os_window_class == sage_class
-        and M.window_process_matchers.sage(window)) then
-      table.insert(out, window)
+local function program(argv)
+  if not argv[1] then return end
+  local name = vim.fs.basename(argv[1])
+  if name:match("^python[%d.]*$") and argv[2] then
+    if argv[2] == "-m" then
+      name = sage_modules[argv[3]] and "sage" or argv[3]
+    else
+      name = vim.fs.basename(argv[2])
     end
   end
-  return out
+  return name
 end
 
-function M.window_matches_env(window, base_title)
-  if not window then
+local function process_family(process)
+  local argv = process.cmdline or {}
+  local name = program(argv)
+  if not name then return end
+  if sage_programs[name] then return "sage" end
+  if name == "ipython" or name == "IPython" or name:match("^ipython[%d.]+$") then return "python" end
+  if r_programs[name] then return "r" end
+  if name:match("^lua[%d.]*$") or name == "luajit" then return "lua" end
+  if name:match("^octave%-cli[%d.%-]*$") or name == "octave"
+    or (name == "octave-gui" and vim.list_contains(argv, "--no-gui"))
+  then
+    return "octave"
+  end
+end
+
+local function interpreter(window)
+  for _, process in ipairs(window.foreground_processes or {}) do
+    local family = process_family(process)
+    if family then return family, process.pid, process.cmdline[1] end
+  end
+  local family = process_family(window)
+  if family then return family, window.pid, window.cmdline[1] end
+end
+
+function M.title_matches(candidate, base)
+  local escaped = vim.pesc(base)
+  return candidate == base or candidate:match("^" .. escaped .. "[%-%s]+%d+$") ~= nil
+end
+
+function M.compatible(target, spec)
+  if target.family ~= spec.family then return false end
+  if spec.namespace ~= "" and target.listen_on ~= spec.listen_on then return false end
+  local executable = target.executable
+  if spec.family == "python" and spec.env_prefix and executable and executable:sub(1, 1) == "/"
+    and not vim.startswith(executable, spec.env_prefix .. "/")
+  then
     return false
   end
-  return M.repl_title_matches(window.title, base_title)
+  if M.title_matches(target.title, spec.title) then return true end
+  if spec.family == "sage" then
+    return target.listen_on == spec.listen_on and target.class == spec.window_class
+  end
+  return not target.title:match("%-repl[%-%s%d]*$") and M.title_matches(target.os_title, spec.title)
 end
 
-function M.repl_kitty_windows(tree, title, listen_on, window_class)
-  local windows = {}
-
-  for os_index, os_window in ipairs(tree or {}) do
-    local os_window_matches = M.repl_title_matches(os_window.wm_name, title)
-      or (window_class and os_window.wm_class == window_class)
-      or (not window_class and M.repl_title_matches(os_window.wm_class, title))
-    local os_window_name = nonempty(os_window.wm_name) or nonempty(os_window.wm_class)
-    for tab_index, tab in ipairs(os_window.tabs or {}) do
-      local tab_matches = M.repl_title_matches(tab.title, title)
-      for window_index, window in ipairs(tab.windows or {}) do
-        local window_matches = M.repl_title_matches(window.title, title)
-        if window.id then
-          window._ub_repl_sort = {
-            (os_window_matches or tab_matches or window_matches) == true,
-            tab_index,
-            os_index,
-            window_index,
-          }
-          window._ub_repl_context = {
-            tab_index = tab_index,
-            window_id = window.id,
-            platform_window_id = os_window.platform_window_id,
-            window_title = nonempty(window.title),
-            os_window_name = os_window_name,
-            os_window_class = os_window.wm_class,
-            listen_on = listen_on,
-          }
-          windows[#windows + 1] = window
-        end
+local function unpack_tree(payload, listen_on)
+  local ok, tree = pcall(vim.json.decode, payload)
+  if not ok or type(tree) ~= "table" then return nil, "Invalid Kitty window listing" end
+  local records = {}
+  for os_index, os_window in ipairs(tree) do
+    for tab_index, tab in ipairs(os_window.tabs) do
+      for child_index, window in ipairs(tab.windows) do
+        local family, interpreter_pid, executable = interpreter(window)
+        local env = window.env or {}
+        records[#records + 1] = {
+          family = family,
+          listen_on = listen_on,
+          kitty_pid = tonumber(env.KITTY_PID),
+          interpreter_pid = interpreter_pid,
+          executable = executable,
+          window_id = window.id,
+          platform_window_id = os_window.platform_window_id,
+          created_at = window.created_at,
+          title = window.title or "",
+          os_title = os_window.wm_name or "",
+          class = os_window.wm_class,
+          os_index = os_index,
+          tab_index = tab_index,
+          child_index = child_index,
+        }
       end
     end
   end
-
-  table.sort(windows, function(a, b)
-    local left = a._ub_repl_sort
-    local right = b._ub_repl_sort
-    if left[1] ~= right[1] then return left[1] end
-    if left[2] ~= right[2] then return left[2] < right[2] end
-    if left[3] ~= right[3] then return left[3] < right[3] end
-    return left[4] < right[4]
+  table.sort(records, function(a, b)
+    if a.tab_index ~= b.tab_index then return a.tab_index < b.tab_index end
+    if a.os_index ~= b.os_index then return a.os_index < b.os_index end
+    return a.child_index < b.child_index
   end)
-  return windows
+  return records
 end
 
-local function process_text(process)
-  if type(process) ~= "table" then return tostring(process or "") end
+function M.list(listen_on, child_id, callback)
+  local payload = { all_env_vars = true, match = child_id and "id:" .. child_id or nil }
+  rpc.request_async(listen_on, "ls", payload, function(raw, err)
+    if not raw then return callback(nil, err) end
+    callback(unpack_tree(raw, listen_on))
+  end)
+end
+
+function M.label(record)
+  local label = registry.strategy(record.family).label
+  if record.family ~= "python" then
+    return (record.os_title ~= "" and record.os_title or record.title) .. " " .. label
+  end
   local parts = {}
-  for _, key in ipairs({ "cmdline", "argv", "command", "cmd", "exe", "pid", "cwd" }) do
-    local value = process[key]
-    if type(value) == "table" then
-      parts[#parts + 1] = table.concat(value, " ")
-    elseif value ~= nil then
-      parts[#parts + 1] = tostring(value)
+  if record.os_title ~= "" then parts[#parts + 1] = record.os_title end
+  parts[#parts + 1] = "tab " .. record.tab_index
+  if record.title ~= "" and not record.title:find("IPython", 1, true) then
+    parts[#parts + 1] = record.title
+  end
+  return table.concat(parts, " - ") .. " " .. label
+end
+
+function M.sockets(primary)
+  local sockets, seen = {}, {}
+  local function add(socket)
+    if socket and socket ~= "" and not seen[socket] then
+      sockets[#sockets + 1] = socket
+      seen[socket] = true
     end
   end
-  return table.concat(parts, " ")
-end
-
-local function is_ipython(process)
-  return process_text(process):find("ipython", 1, true) ~= nil
-end
-
-local function is_r(process)
-  local text = process_text(process)
-  return text:match("%f[%w]R%f[^%w]") ~= nil
-    or text:match("%f[%w]arf%f[^%w]") ~= nil
-    or text:match("%f[%w]radian%f[^%w]") ~= nil
-end
-
-local function matches_family(window, family)
-  local matches_window = M.window_process_matchers[family]
-  if matches_window then return matches_window(window) end
-  if family == "python" and M.window_process_matchers.sage(window) then return false end
-  local matches = family == "python" and is_ipython or family == "r" and is_r
-  return not matches or matches(window) or vim.iter(window.foreground_processes or {}):any(matches)
-end
-
-local function ipython_label(context)
-  local parts = {}
-  if context.os_window_name then parts[#parts + 1] = context.os_window_name end
-  if context.tab_index then parts[#parts + 1] = "tab " .. tostring(context.tab_index) end
-  if context.window_title and not context.window_title:find("IPython", 1, true) then
-    parts[#parts + 1] = context.window_title
-  end
-  return #parts == 0 and "IPython" or table.concat(parts, " - ") .. " IPython"
-end
-
-function M.session(window, family, unverified)
-  local context = window._ub_repl_context or {}
-  local name = context.os_window_name or context.window_title or "kitty window"
-  if not unverified and family == "python" then
-    name = ipython_label(context)
-  elseif not unverified and family == "r" then
-    name = name .. " R"
-  else
-    name = name .. " " .. family
-  end
-  return { window_id = window.id, listen_on = context.listen_on, label = name }
-end
-
-function M.sessions(windows, family)
-  local sessions = {}
-  for _, window in ipairs(windows) do
-    if matches_family(window, family) then
-      sessions[#sessions + 1] = M.session(window, family)
+  add(primary)
+  local runtime = require("repl.paths").runtime_dir()
+  for _, pattern in ipairs({ "/*kitty*.sock", "/kitty-scrollback.sock-*" }) do
+    for _, path in ipairs(vim.fn.glob(runtime .. pattern, false, true)) do
+      add("unix:" .. path)
     end
   end
-  return sessions
+  return sockets
 end
 
 return M

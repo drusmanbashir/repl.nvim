@@ -88,8 +88,8 @@ local function exchange(listen_on, frames, expect_reply, callback)
         return
       end
     end
-    local write, write_error = pipe:write(frames, function(err)
-      if err or not expect_reply then finish(not err or nil, err) end
+    local write, write_error = pipe:write(frames, function(write_failure)
+      if write_failure or not expect_reply then finish(not write_failure or nil, write_failure) end
     end)
     if not write then finish(nil, write_error) end
   end
@@ -127,6 +127,10 @@ end
 
 function M.request_pair(listen_on, first, second)
   return await(listen_on, { frame(first[1], first[2], true), frame(second[1], second[2], false) }, true)
+end
+
+function M.request_async(listen_on, command, payload, callback)
+  exchange(listen_on, frame(command, payload, false), true, vim.schedule_wrap(callback))
 end
 
 function M.send_async(listen_on, command, payload, callback)

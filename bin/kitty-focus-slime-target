@@ -54,7 +54,7 @@ def focus_editor_target(state):
         return False
     pid, buffer = int(source["nvim_pid"]), int(source["buffer_id"])
     expr = (f"getpid() == {pid} && bufnr() == {buffer} && "
-            """luaeval('require("repl.focus_route").focus()')""")
+            """luaeval('require("repl.focus").focus()')""")
     result = subprocess.run(["nvim", "--server", server, "--remote-expr", expr],
                             capture_output=True, text=True, timeout=2)
     return result.returncode == 0 and result.stdout.strip() == "1"

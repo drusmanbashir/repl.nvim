@@ -159,139 +159,116 @@ function M.read_state()
   return read_json(focus_state_path()) or {}
 end
 
-function M.publish_target(target, resolve_target)
-  if is_scrollback_pager() then
-    return
+function M.register_pair(spec, target)
+  local source = editor_source()
+  if not source or is_scrollback_pager() then return end
+  local config = require("repl.config")
+  local helper = vim.env.NVIM_SLIME_FOCUS_TARGET_HELPER or config.get().focus_target_helper
+  if vim.fn.executable(helper) ~= 1 then return end
+  local entry = {
+    family = spec.family,
+    source = source,
+    target = {
+      family = spec.family,
+      listen_on = target.listen_on,
+      window_id = target.window_id,
+      platform_window_id = target.platform_window_id,
+    },
+  }
+  local output = vim.fn.system({ helper, "--register" }, vim.json.encode(entry))
+  if vim.v.shell_error ~= 0 then
+    vim.notify("Could not register slime source focus pair: " .. vim.trim(output), vim.log.levels.WARN)
   end
-  local requested_target = target or {}
-  target = resolve_target(requested_target) or requested_target
-  local family = target.family
-  local listen_on = target.listen_on
-  local window_id = tonumber(target.window_id or "")
-  local backend = target.backend
-  local state_path = focus_state_path()
+end
 
-  vim.fn.mkdir(vim.fn.fnamemodify(state_path, ":h"), "p")
-  local existing = M.read_state()
-  local spec = family and require("repl.specs").resolve(family, backend) or {}
-  local repl_spec = {
-    backend = backend,
+function M.configure_buffer(spec, record)
+  if spec.kitty then
+    vim.b[spec.bufnr].slime_config = record and {
+      family = spec.family,
+      listen_on = record.listen_on,
+      window_id = record.window_id,
+    } or nil
+  end
+end
+
+local committed = {}
+
+function M.publish(spec, record, force)
+  if is_scrollback_pager() then return end
+  local path = focus_state_path()
+  local previous = committed[path]
+  local bufnr = spec.bufnr
+  local source = {
+    nvim_server = vim.v.servername,
+    buffer_id = bufnr,
+    filetype = vim.bo[bufnr].filetype,
+    nvim_pid = vim.fn.getpid(),
+    path = vim.api.nvim_buf_get_name(bufnr),
+    project_root = spec.project_root,
+    kitty_listen_on = vim.env.KITTY_LISTEN_ON,
+    kitty_window_id = tonumber(vim.env.KITTY_WINDOW_ID),
+    platform_window_id = tonumber(vim.env.WINDOWID),
+  }
+  local binding = {
+    status = record and "ready" or "unbound",
+    bound_at = record and record.bound_at,
+    fingerprint = record and spec.fingerprint,
+    listen_on = record and record.listen_on,
+    window_id = record and record.window_id,
+    platform_window_id = record and record.platform_window_id,
+    kitty_pid = record and record.kitty_pid,
+    interpreter_pid = record and record.interpreter_pid,
+  }
+  local policy = {
+    backend = spec.backend,
+    family = spec.family,
+    namespace = spec.namespace,
     env_name = spec.env_name,
     env_prefix = spec.env_prefix,
     executable = spec.executable,
-    family = family,
     fingerprint = spec.fingerprint,
     launcher = spec.launcher,
-    namespace = repl_paths.namespace() or "",
     socket = spec.listen_on,
     start_command = spec.start_command,
     title_base = spec.title,
     window_class = spec.window_class,
   }
-  local ready = backend == "slime"
-    and type(listen_on) == "string"
-    and listen_on ~= ""
-    and window_id ~= nil
-    and target.platform_window_id ~= nil
-  local previous_binding = type(existing.binding) == "table" and existing.binding or {}
-  local binding = {
-    bound_at = ready and (previous_binding.fingerprint == repl_spec.fingerprint and previous_binding.bound_at or os.time()) or nil,
-    fingerprint = ready and repl_spec.fingerprint or nil,
-    listen_on = ready and listen_on or nil,
-    platform_window_id = ready and target.platform_window_id or nil,
-    status = ready and "ready" or "unbound",
-    window_id = ready and window_id or nil,
-  }
-  local source = {
-    nvim_server = vim.v.servername,
-    buffer_id = vim.api.nvim_get_current_buf(),
-    filetype = vim.bo.filetype,
-    kitty_listen_on = vim.env.KITTY_LISTEN_ON,
-    kitty_window_id = tonumber(vim.env.KITTY_WINDOW_ID or ""),
-    nvim_pid = vim.fn.getpid(),
-    path = vim.api.nvim_buf_get_name(0),
-    platform_window_id = tonumber(vim.env.WINDOWID or ""),
-    project_root = spec.project_root,
-  }
-  local state = vim.tbl_extend("force", existing, {
-    binding = binding,
-    family = family,
-    -- Published so the Mac focus helpers can recover the session namespace
-    -- without asking System Events for the frontmost window's AXTitle, which
-    -- needs a GUI plus an Accessibility grant and returns "" headlessly (a
-    -- named session would then silently retarget the default REPL).
-    namespace = repl_paths.namespace() or "",
-    sender_listen_on = vim.env.KITTY_LISTEN_ON,
-    sender_platform_window_id = tonumber(vim.env.WINDOWID or ""),
-    sender_window_id = tonumber(vim.env.KITTY_WINDOW_ID or ""),
-    publisher = "nvim",
-    nvim_pid = vim.fn.getpid(),
-    generation = tonumber(existing.generation or 0) + 1,
-    repl_spec = repl_spec,
-    schema_version = 2,
-    source = source,
-    updated_at = os.time(),
-  })
-
-  state._source_targets = type(existing._source_targets) == "table" and existing._source_targets or {}
-  if family and listen_on and listen_on ~= "" and window_id then
-    state.backend = backend
-    state.target = "kitty"
-    state.listen_on = listen_on
-    state.platform_window_id = target.platform_window_id
-    state.window_id = window_id
-    local key = source_key(family)
-    if key then
-      state._source_targets[key] = {
-        backend = backend,
-        family = family,
-        listen_on = listen_on,
-        platform_window_id = target.platform_window_id,
-        updated_at = state.updated_at,
-        window_id = window_id,
-      }
-    end
-  else
-    state.backend = backend
-    if backend == "iron" then
-      state.target = nil
-      state.listen_on = nil
-      state.platform_window_id = nil
-      state.window_id = nil
-    elseif backend == "slime" then
-      -- Backend-only publish: preserve a bound kitty target (iron -> slime toggle).
-      if not (listen_on and listen_on ~= "" and window_id) then
-        if existing.target then
-          state.target = existing.target
-        end
-        if existing.listen_on then
-          state.listen_on = existing.listen_on
-        end
-        if existing.window_id then
-          state.window_id = existing.window_id
-        end
-        if existing.platform_window_id then
-          state.platform_window_id = existing.platform_window_id
-        end
-      end
-    else
-      state.target = nil
-      state.listen_on = nil
-      state.platform_window_id = nil
-      state.window_id = nil
-    end
+  local projection = { source = source, repl_spec = policy, binding = binding, schema_version = 2 }
+  if not force and previous and vim.deep_equal(previous.projection, projection) then
+    return
   end
 
-  vim.b.ub_repl_context = {
-    binding = binding,
-    generation = state.generation,
-    repl_spec = repl_spec,
-    schema_version = state.schema_version,
-    source = source,
-    updated_at = state.updated_at,
-  }
+  local disk = M.read_state()
+  local updated_at = os.time()
+  local state = vim.tbl_extend("force", projection, {
+    backend = spec.backend,
+    family = spec.family,
+    namespace = spec.namespace,
+    nvim_pid = source.nvim_pid,
+    target = record and "kitty",
+    listen_on = binding.listen_on,
+    window_id = binding.window_id,
+    platform_window_id = binding.platform_window_id,
+    sender_listen_on = source.kitty_listen_on,
+    sender_platform_window_id = source.platform_window_id,
+    sender_window_id = source.kitty_window_id,
+    publisher = "nvim",
+    generation = (tonumber(disk.generation) or 0) + 1,
+    updated_at = updated_at,
+    _source_targets = type(disk._source_targets) == "table" and disk._source_targets or {},
+  })
 
-  atomic_write_json(state_path, state)
+  local key = record and source_key(spec.family)
+  if key then
+    state._source_targets[key] = {
+      backend = spec.backend, family = spec.family, listen_on = binding.listen_on,
+      window_id = binding.window_id, platform_window_id = binding.platform_window_id, updated_at = updated_at,
+    }
+  end
+  local context = vim.tbl_extend("force", projection, { generation = state.generation, updated_at = updated_at })
+  vim.b[bufnr].ub_repl_context = context
+  M.configure_buffer(spec, record)
+  if atomic_write_json(path, state) then committed[path] = { projection = projection } end
 end
 
 local focus_group = vim.api.nvim_create_augroup("ub_repl_focus_state", { clear = true })
