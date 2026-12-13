@@ -10,7 +10,7 @@ local router = require("repl.router")
 local attempt = 0
 
 local function focus_kitty_child(binding, callback)
-  kitty_rpc.send_async(binding.listen_on, "focus-window", { match = "id:" .. tostring(binding.window_id) },
+  kitty_rpc.request_async(binding.listen_on, "focus-window", { match = "id:" .. tostring(binding.window_id) },
     function(_, err) callback(err) end)
 end
 
@@ -68,9 +68,11 @@ function M.focus_ready_target(bufnr)
 
   attempt = attempt + 1
   local token, generation = attempt, binding.generation
+  local source_generation = instances.source_generation()
   local function current()
     return token == attempt and binding.generation == generation
       and bufnr == vim.api.nvim_get_current_buf() and instances.binding(bufnr) == binding
+      and instances.source_generation() == source_generation
   end
   local function fail(detail)
     if not current() then return end

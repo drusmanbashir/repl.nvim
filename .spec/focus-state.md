@@ -72,6 +72,8 @@ stale, namespace-mismatched, or fingerprint-mismatched state.
 | Keep one inventory of Kitty processes and buffer memberships. Seed at the first eligible filetype, refresh on focus and send failure, and discard obsolete replies. | `repl.instances` |
 | Project the active association to the buffer and disk. Skip identical commits and reconfirm the disk owner on FocusGained. | `repl.focus_state.publish` |
 | Dispatch focus from the current association, with sidecar and Lab precedence. | `repl.focus.focus` |
+| Claim the reverse route after Kitty acknowledges the exact child focus request. A failed focus invalidates the binding without discovery. | `repl.focus.focus_ready_target` |
+| Use the cached binding for a warm send. Refresh after a transport failure and retry once only if connection refusal confirms that delivery never began. | `repl.slime.send` |
 | Dispatch the debugger's send operator through its Lua module method. | `repl.dap_sidecar_backend.send_operator` |
 | Route source sends to the debugger console only when the live adapter matches the source language. | `repl.router.resolve` |
 | Resolve a launch specification and build the child environment for launches and restarts. | `repl.specs` |

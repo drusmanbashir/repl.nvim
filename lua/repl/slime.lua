@@ -47,13 +47,21 @@ function M.send(config, text)
       text = "\27[200~" .. (hold and text or paste) .. "\27[201~"
     end
     local execute = not hold and has_crlf ~= 0 and "\n" or nil
-    local sent, err = kitty_rpc.send_text(config.listen_on, config.window_id, text, execute)
-    if not sent then
-      local record = instances.binding()
-      if record then instances.failed(record) end
-      error("Slime Kitty send failed: " .. err, 0)
+    local sent, err, before_delivery = kitty_rpc.send_text(config.listen_on, config.window_id, text, execute)
+    if sent then return end
+    local record = instances.binding()
+    if record then
+      instances.failed(record, true)
+      if before_delivery and (err:match("^ENOENT") or err:match("^ECONNREFUSED")) then
+        local replacement = instances.ensure(instances.spec())
+        if replacement then
+          sent, err = kitty_rpc.send_text(replacement.listen_on, replacement.window_id, text, execute)
+          if sent then return end
+          instances.failed(replacement, true)
+        end
+      end
     end
-    return
+    error("Slime Kitty send failed: " .. err, 0)
   end
   local send = vim.fn["slime#targets#" .. target .. "#send"]
   if not hold or vim.fn["slime#config#resolve"]("bracketed_paste") == 0 then return send(config, text) end

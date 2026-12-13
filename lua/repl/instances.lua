@@ -10,6 +10,7 @@ local sockets, buffers, choices, launches = {}, {}, {}, {}
 local sequence = 0
 local policy, in_lab
 local seeded, namespace
+local active_buffer, source_generation
 
 local function next_generation()
   sequence = sequence + 1
@@ -199,6 +200,9 @@ end
 
 local function enter(force)
   local bufnr = vim.api.nvim_get_current_buf()
+  if active_buffer ~= bufnr then
+    active_buffer, source_generation = bufnr, next_generation()
+  end
   if vim.bo[bufnr].buftype ~= "" then return end
   local current_namespace = paths.namespace()
   if namespace ~= current_namespace then
@@ -209,6 +213,10 @@ local function enter(force)
   local entry = buffers[bufnr]
   inherit(entry)
   project(entry, force)
+end
+
+function M.source_generation()
+  return source_generation
 end
 
 function M.invalidate(bufnr)
@@ -228,7 +236,10 @@ function M.setup(read_policy, lab_buffer)
     group = group,
     callback = function(event)
       M.invalidate(event.buf)
-      if event.buf == vim.api.nvim_get_current_buf() then enter() end
+      if event.buf == vim.api.nvim_get_current_buf() then
+        if event.event == "BufFilePost" then source_generation = next_generation() end
+        enter()
+      end
     end,
   })
   vim.api.nvim_create_autocmd("BufEnter", { group = group, callback = function() enter() end })
@@ -373,11 +384,11 @@ function M.ensure(spec)
   if not had_candidates then return M.initialize(spec) end
 end
 
-function M.failed(record)
+function M.failed(record, send_failure)
   if not ready(record) then return end
   record.state = "uncertain"
   project(source(vim.api.nvim_get_current_buf()))
-  refresh(record.listen_on)
+  if send_failure then refresh(record.listen_on) end
 end
 
 function M.restart(spec, record)
