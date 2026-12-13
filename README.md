@@ -4,6 +4,10 @@ Manage external Kitty REPL sessions from Neovim: pair source buffers with exact 
 
 ## Installation
 
+On X11, build the window title helper with `make -C bin repl-x11-title` from
+the plugin checkout. It requires a C compiler and the X11 development headers
+(`libx11-dev` on Debian and Ubuntu).
+
 With lazy.nvim and a local checkout:
 
 ```lua
@@ -52,6 +56,11 @@ With lazy.nvim and a local checkout:
 Use the same setup table with other plugin managers after loading vim-slime. Kitty needs an enabled remote-control Unix socket. [langkit.nvim](../langkit.nvim) (tree-sitter code units; needs the language's tree-sitter parser) is required for `M-y`. Slime prepares the payload; the plugin sends it and queries Kitty through Neovim’s socket API. Python needs IPython. R, Lua, GNU Octave, SageMath, Conda and desktop window tools are needed only for the corresponding features. `systemd-run` caps are Linux user-session features; omitting that prefix leaves memory uncapped. Restart retains the configured Python command. The plugin adds the IPython options and bundled inspection server needed by its send/peek behavior.
 
 The plugin follows the [Neovim plugin layout](https://neovim.io/doc/user/lua-plugin/). Its runtime code is under `lua/repl/`; Python helpers are bundled under `bin/` and `python/`.
+
+The bundled IPython launcher preserves the configured command and its
+`--config` options. After IPython loads that configuration, its REPL startup
+file verifies SQLite write-ahead logging (WAL) and FULL synchronous writes on
+the file-backed history connections used by the session and its writer.
 
 ## Configuration
 

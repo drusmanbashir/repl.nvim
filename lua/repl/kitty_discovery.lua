@@ -150,6 +150,7 @@ function M.new()
               window._ub_repl_context = {
                 tab_index = tab_index,
                 window_id = window.id,
+                platform_window_id = os_window.platform_window_id,
                 window_title = nonempty(window.title),
                 os_window_name = os_window_name,
                 os_window_class = os_window.wm_class,

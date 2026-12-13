@@ -14,7 +14,14 @@ command="${DL_REPL_COMMAND:-}"
 python_command="${NVIM_REPL_COMMAND:-}"
 if [ "$family" = "python" ]; then
   # Keep a shell behind IPython for in-place restart and a usable prompt on exit.
-  start_command="$(printf '%q' "${NVIM_SLIME_REPL_RESTART_HELPER:-$root/bin/slime-repl-restart}") start-ipython; exec \"${SHELL:-/bin/bash}\" -l"
+  if [ -x "${NVIM_SLIME_IPYTHON_EXECUTABLE:-}" ] &&
+     [ -z "${NVIM_SLIME_REPL_RESTART_HELPER:-}$python_command${NVIM_SLIME_IPYTHON_START_COMMAND:-}" ] &&
+     [ -r /proc/sys/kernel/random/uuid ]; then
+    printf -v start_command '%q %q' "$root/bin/repl-ipython" "$NVIM_SLIME_IPYTHON_EXECUTABLE"
+  else
+    printf -v start_command '%q start-ipython' "${NVIM_SLIME_REPL_RESTART_HELPER:-$root/bin/slime-repl-restart}"
+  fi
+  printf -v start_command '%s; exec %q -l' "$start_command" "${SHELL:-/bin/bash}"
 elif [ -n "$command" ]; then
   start_command="exec $command"
 else
@@ -141,11 +148,16 @@ restore_focus() {
 
 place_new_window() {
   if [ -n "${DL_REPL_PLACE_WINDOW:-}" ]; then
-    "$DL_REPL_PLACE_WINDOW" "$socket" "$kitty" "$1" "$title" || echo "repl-launch: could not place $title" >&2
+    local detail
+    if ! detail="$("$DL_REPL_PLACE_WINDOW" "$socket" "$kitty" "$1" "$title" 2>&1)"; then
+      detail="${detail//$'\n'/ }"
+      printf 'repl-launch: could not place %s%s\n' "$title" "${detail:+ ($detail)}" >&2
+    fi
   fi
 }
 
-if "$kitty" @ --to "$socket" ls >/dev/null 2>&1; then
+if { [[ "$socket" != unix:/* ]] || [[ -S "${socket#unix:}" ]]; } &&
+   "$kitty" @ --to "$socket" ls >/dev/null 2>&1; then
   existing="$("$kitty" @ --to "$socket" ls --match "title:^${title}$" 2>/dev/null || true)"
   if [[ "${existing//[[:space:]]/}" == '[{'* ]]; then
     if [ "$no_focus" != "1" ]; then

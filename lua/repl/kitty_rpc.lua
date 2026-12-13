@@ -125,6 +125,10 @@ function M.request(listen_on, command, payload)
   return await(listen_on, frame(command, payload, false), true)
 end
 
+function M.request_pair(listen_on, first, second)
+  return await(listen_on, { frame(first[1], first[2], true), frame(second[1], second[2], false) }, true)
+end
+
 function M.send_async(listen_on, command, payload, callback)
   exchange(listen_on, frame(command, payload, true), false, vim.schedule_wrap(callback))
 end

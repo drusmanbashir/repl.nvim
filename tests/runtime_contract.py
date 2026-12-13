@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Contract probes using stub Kitty; they inspect argv, not live REPL behavior."""
+"""Launcher contracts using stub Kitty and real IPython history databases."""
 
+from contextlib import closing
 import json
 import os
+import shlex
+import shutil
+import socket
+import sqlite3
 from pathlib import Path
 import subprocess
 import tempfile
@@ -19,6 +24,10 @@ class RuntimeContract(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.work = Path(self.temp.name)
         self.log = self.work / "calls.jsonl"
+        self.socket_path = self.work / "kitty.sock"
+        listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(listener.close)
+        listener.bind(str(self.socket_path))
         self.kitty = self.work / "kitty"
         self.kitty.write_text(
             "#!/usr/bin/env python3\n"
@@ -34,7 +43,7 @@ class RuntimeContract(unittest.TestCase):
         env.update({
             "REPL_TEST_LOG": str(self.log),
             "NVIM_SLIME_KITTY_BIN": str(self.kitty),
-            "DL_REPL_SOCKET": "unix:/tmp/repl-contract.sock",
+            "DL_REPL_SOCKET": f"unix:{self.socket_path}",
             "DL_REPL_WINDOW_TITLE": "test-repl-1",
             "DL_REPL_NO_FOCUS": "0",
         })
@@ -74,18 +83,19 @@ class RuntimeContract(unittest.TestCase):
             )
             executable.chmod(0o755)
         capture = self.work / "selected-ipython.json"
+        pinned_command = "project-bin/ipython"
         env = self.environment(
             HOME=str(home),
             PATH=f"{parent}:/usr/bin:/bin",
-            NVIM_SLIME_IPYTHON_EXECUTABLE=str(pinned / "ipython"),
-            NVIM_REPL_COMMAND="ipython",
+            NVIM_SLIME_IPYTHON_EXECUTABLE=pinned_command,
+            NVIM_REPL_COMMAND='test "$0" = sh && cd home && ipython',
             IPYTHON_CAPTURE=str(capture),
         )
-        subprocess.run([str(RESTART), "start-ipython"], env=env, check=True, timeout=5)
+        subprocess.run([str(RESTART), "start-ipython"], env=env, cwd=self.work, check=True, timeout=5)
         result = json.loads(capture.read_text())
         self.assertEqual(result["source"], "pinned")
         self.assertTrue(result["path"].startswith(f"{pinned}:"))
-        self.assertEqual(result["pinned"], str(pinned / "ipython"))
+        self.assertEqual(result["pinned"], pinned_command)
         self.assertIn("--no-autoindent", result["argv"])
 
     def test_restart_appends_ipython_flags_and_bundled_peek_server(self):
@@ -104,6 +114,74 @@ class RuntimeContract(unittest.TestCase):
         peek = result["argv"][result["argv"].index("-i") + 1]
         self.assertEqual(Path(peek), ROOT / "python/repl_peek_server.py")
         self.assertEqual(result["role"], "repl")
+
+    def check_ipython_history(self, command="", *, configured=False, timeout_ms=5000):
+        interpreters = os.environ.get("REPL_AUDIT_IPYTHON") or shutil.which("ipython")
+        if not interpreters:
+            self.skipTest("IPython is unavailable")
+        config = self.work / "project settings.py"
+        config.write_text("""c.InteractiveShellApp.exec_lines = ["cold_config_value = 'from project config'"]\n""")
+        result = self.work / "history.json"
+        payload = (
+            "import json, os, time; from pathlib import Path; h = get_ipython().history_manager\n"
+            "for attempt in range(100):\n"
+            "    if hasattr(h.save_thread, 'db'): break\n"
+            "    time.sleep(0.01)\n"
+            "\n"
+            "Path(os.environ['COLD_HISTORY_RESULT']).write_text(json.dumps([globals().get('cold_config_value'), "
+            "[(db.execute('PRAGMA journal_mode').fetchone()[0], db.execute('PRAGMA synchronous').fetchone()[0], "
+            "db.execute('PRAGMA busy_timeout').fetchone()[0]) for db in (h.db, h.save_thread.db)]])); exit()\n"
+        )
+        for index, executable in enumerate(interpreters.split(os.pathsep)):
+            with self.subTest(executable=executable, command=command):
+                profile = self.work / f"profile-{index}"
+                env = self.environment(
+                    IPYTHONDIR=str(profile),
+                    NVIM_SLIME_IPYTHON_EXECUTABLE=executable,
+                    NVIM_REPL_COMMAND=command.format(ipython=shlex.quote(executable), config=shlex.quote(str(config))),
+                    COLD_HISTORY_RESULT=str(result),
+                )
+                proc = subprocess.run([str(RESTART), "start-ipython"], env=env, cwd=self.work,
+                                      input=payload, text=True, capture_output=True, timeout=10)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertTrue(result.is_file(), proc.stdout + proc.stderr)
+                value, connections = json.loads(result.read_text())
+                result.unlink()
+                self.assertEqual(value, "from project config" if configured else None)
+                self.assertEqual(connections, [["wal", 2, timeout_ms], ["wal", 2, timeout_ms]])
+                database = profile / "profile_default/history.sqlite"
+                with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+                    self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                    self.assertGreater(db.execute("SELECT count(*) FROM history").fetchone()[0], 0)
+
+    def test_new_history_uses_wal_and_full_in_both_connections(self):
+        self.check_ipython_history()
+
+    def test_direct_ipython_keeps_user_config(self):
+        self.check_ipython_history("ipython --config={config}", configured=True)
+
+    def test_ipython_module_keeps_user_config(self):
+        self.check_ipython_history("python -m IPython --config={config}", configured=True)
+
+    def test_shell_variable_ipython_keeps_user_config(self):
+        self.check_ipython_history('IP={ipython}; "$IP" --config={config}', configured=True)
+
+    def test_ipython_cli_history_options_preserve_timeout(self):
+        self.check_ipython_history(
+            """ipython '--HistoryManager.connection_options={{"check_same_thread":False,"timeout":0.3}}'""",
+            timeout_ms=300,
+        )
+
+    def test_cold_placement_failure_is_reported_once_and_keeps_window(self):
+        self.socket_path.unlink()
+        placement = self.work / "place"
+        placement.write_text("#!/bin/sh\nprintf '%s\\n' 'malformed geometry' 'invalid rectangle' >&2\nexit 1\n")
+        placement.chmod(0o755)
+        env = self.environment(DL_REPL_PLACE_WINDOW=str(placement))
+        proc = subprocess.run([str(LAUNCH)], env=env, check=True, capture_output=True, text=True, timeout=10)
+        self.assertIn("--listen-on", self.calls()[-1])
+        self.assertEqual(len(proc.stderr.splitlines()), 1, proc.stderr)
+        self.assertIn("malformed geometry", proc.stderr)
 
     def test_r_warm_launch_uses_r_command_and_forwards_environment(self):
         env = self.environment(
@@ -125,9 +203,11 @@ class RuntimeContract(unittest.TestCase):
         self.assertNotIn("repl_peek_server.py", joined)
 
     def test_lua_cold_launch_does_not_route_through_python(self):
-        env = self.environment(DL_REPL_FAMILY="lua", DL_REPL_COMMAND="lua", REPL_TEST_COLD="1")
+        self.socket_path.unlink()
+        env = self.environment(DL_REPL_FAMILY="lua", DL_REPL_COMMAND="lua")
         subprocess.run([str(LAUNCH)], env=env, check=True)
         launch = self.calls()[-1]
+        self.assertEqual(len(self.calls()), 1)
         self.assertIn("--listen-on", launch)
         self.assertEqual(launch[launch.index("-lc") + 1], "export KITTY_SHELL_INTEGRATION=no-title; exec lua")
         if os.uname().sysname == "Darwin":
