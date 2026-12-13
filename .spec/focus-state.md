@@ -71,6 +71,7 @@ stale, namespace-mismatched, or fingerprint-mismatched state.
 | Confirm the interpreter in the exact Kitty child returned by the launcher. | `repl.kitty_launch` |
 | Keep one inventory of Kitty processes and buffer memberships. Seed at the first eligible filetype, refresh on focus and send failure, and discard obsolete replies. | `repl.instances` |
 | Project the active association to the buffer and disk. Skip identical commits and reconfirm the disk owner on FocusGained. | `repl.focus_state.publish` |
+| Order changed-bind intents for each endpoint under one lock. Check the editor's process identity before replacing a pair and its indexes together. | `bin/kitty-focus-slime-target` |
 | Dispatch focus from the current association, with sidecar and Lab precedence. | `repl.focus.focus` |
 | Claim the reverse route after Kitty acknowledges the exact child focus request. A failed focus invalidates the binding without discovery. | `repl.focus.focus_ready_target` |
 | Use the cached binding for a warm send. Refresh after a transport failure and retry once only if connection refusal confirms that delivery never began. | `repl.slime.send` |

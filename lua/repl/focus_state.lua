@@ -165,9 +165,12 @@ function M.register_pair(spec, target)
   local config = require("repl.config")
   local helper = vim.env.NVIM_SLIME_FOCUS_TARGET_HELPER or config.get().focus_target_helper
   if vim.fn.executable(helper) ~= 1 then return end
+  source.nvim_pid = vim.fn.getpid()
+  local seconds, microseconds = uv.gettimeofday()
   local entry = {
     family = spec.family,
     source = source,
+    intent_ns = string.format("%d%06d000", seconds, microseconds),
     target = {
       family = spec.family,
       listen_on = target.listen_on,
@@ -249,10 +252,6 @@ function M.publish(spec, record, force)
     listen_on = binding.listen_on,
     window_id = binding.window_id,
     platform_window_id = binding.platform_window_id,
-    sender_listen_on = source.kitty_listen_on,
-    sender_platform_window_id = source.platform_window_id,
-    sender_window_id = source.kitty_window_id,
-    publisher = "nvim",
     generation = (tonumber(disk.generation) or 0) + 1,
     updated_at = updated_at,
     _source_targets = type(disk._source_targets) == "table" and disk._source_targets or {},
