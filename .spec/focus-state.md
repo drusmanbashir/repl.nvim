@@ -71,6 +71,7 @@ stale, namespace-mismatched, or fingerprint-mismatched state.
 | Resolve the Kitty child by the supplied socket and child ID before publishing a ready focus binding. | `repl.focus.resolve_target` |
 | Dispatch the debugger's send operator through its Lua module method. | `repl.dap_sidecar_backend.send_operator` |
 | Route source sends to the debugger console only when the live adapter matches the source language. | `repl.router.resolve` |
+| Resolve a launch specification and build the child environment for launches and restarts. | `repl.specs` |
 
 ### Current `<M-h>` work: destination
 
@@ -193,7 +194,7 @@ launch algorithms.
 | Current method | Current responsibility | Design role |
 | --- | --- | --- |
 | `repl_python_env.context_root` / `resolve_for_buffer` | Project and conda environment resolution | Buffer-context producer; compute once per invalidation |
-| `repl_specs.slime_kitty_spec` | Title, socket, launcher, executable/start command | Produce `repl_spec` from one environment resolution |
+| `repl.specs.resolve` | Title, socket, launcher, executable/start command | Produce `repl_spec` from one environment resolution |
 | `repl_backend.current` / `set_current` | Family backend policy and transitions | Producer plus invalidation trigger |
 | `repl_focus.publish_target` | Public state/context publication interface; source and optional target | Delegates only the atomic main-state write to `repl_focus_state` |
 | `repl_focus.claim_route` | Explicit reverse-route ownership interface | Delegates the one atomic route write to `repl_focus_state.claim_route` |

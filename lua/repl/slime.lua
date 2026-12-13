@@ -35,13 +35,12 @@ end
 
 local kitty_discovery = require("repl.kitty_discovery")
 local window_process_matchers = kitty_discovery.window_process_matchers
-local discovery = kitty_discovery.new()
-local repl_title_matches = discovery.repl_title_matches
-local filter_windows_matching_env = discovery.filter_windows_matching_env
-local window_matches_env = discovery.window_matches_env
-local repl_kitty_windows = discovery.repl_kitty_windows
-local ipython_sessions = discovery.ipython_sessions
-local r_sessions = discovery.r_sessions
+local repl_title_matches = kitty_discovery.repl_title_matches
+local filter_windows_matching_env = kitty_discovery.filter_windows_matching_env
+local window_matches_env = kitty_discovery.window_matches_env
+local repl_kitty_windows = kitty_discovery.repl_kitty_windows
+local family_sessions = kitty_discovery.sessions
+local specs = require("repl.specs")
 local repl_actions = require("repl.actions")
 local repl_focus = require("repl.focus")
 local repl_sections = require("repl.sections")
@@ -371,27 +370,6 @@ local function select_session(family, sessions)
   return sessions[choice]
 end
 
-local function generic_sessions(windows, family)
-  local sessions = {}
-  for _, window in ipairs(windows or {}) do
-    local context = window._ub_repl_context or {}
-    table.insert(sessions, {
-      window_id = window.id,
-      listen_on = context.listen_on,
-      label = (context.os_window_name or context.window_title or "kitty window") .. " " .. family,
-    })
-  end
-  return sessions
-end
-
-local function family_sessions(family, windows)
-  if family == "python" then return ipython_sessions(windows) end
-  if family == "r" then return r_sessions(windows) end
-  local matches_process = window_process_matchers[family]
-  if matches_process then windows = vim.tbl_filter(matches_process, windows) end
-  return generic_sessions(windows, family)
-end
-
 local function next_repl_window_title(base_title, windows)
   local max_suffix = 0
   local escaped = vim.pesc(base_title)
@@ -471,15 +449,10 @@ local function set_kitty_repl_titles(listen_on, window_id, window_title, xid)
   if warning then vim.notify(warning, vim.log.levels.WARN) end
 end
 
-local function current_kitty_target()
-  local family = require("repl.registry").family_for_filetype(vim.bo.filetype or "")
-  local spec = require("repl.specs").slime_kitty_spec(family)
-  local listen_on = spec.listen_on or vim.env.KITTY_LISTEN_ON
-  local start_command = spec.start_command
-  if family == "python" then
-    start_command = "NVIM_REPL_ENVS_CONFIG=" .. vim.fn.shellescape(host_paths.get().python_envs) .. " " .. start_command
-  end
-  return spec.family, listen_on, spec.title, spec.window_class or spec.title, spec.launcher, start_command
+local function current_kitty_spec()
+  local spec = specs.resolve(current_slime_family())
+  spec.listen_on = spec.listen_on or vim.env.KITTY_LISTEN_ON
+  return spec
 end
 
 local function known_kitty_listen_ons(primary)
@@ -524,52 +497,6 @@ local function repl_kitty_windows_from_sources(listen_ons, title, window_class)
     vim.list_extend(windows, repl_kitty_windows_for(listen_on, title, window_class))
   end
   return windows
-end
-
-local function repl_launch_env(family, window_title, window_class)
-  -- Copy then mutate: must drop a stale NVIM_SLIME_IPYTHON_EXECUTABLE so the
-  -- helper cannot inherit agent from a prior buffer when resolve is empty.
-  local env = vim.fn.environ()
-  local spec = require("repl.specs").slime_kitty_spec(family)
-  env.DL_REPL_FAMILY = family
-  env.DL_REPL_PLACE_WINDOW = host_paths.get().place_window_helper
-  local paths = require("repl.paths")
-  env.DL_FOCUS_SLIME_STATE_FILE = paths.state_file()
-  env.DL_FOCUS_SLIME_REGISTRY_FILE = paths.registry_file()
-  env.DL_FOCUS_BACK_BIN = env.DL_FOCUS_BACK_BIN or host_paths.focus_back_bin()
-  env.NVIM_SLIME_KITTY_BIN = host_paths.kitty_bin()
-  env.DL_REPL_COMMAND = spec.start_command
-  local python_command = host_paths.language("python").command
-  env.NVIM_REPL_COMMAND = family == "python" and python_command and python_command ~= "" and python_command or nil
-  env.NVIM_REPL_ENVS_CONFIG = host_paths.get().python_envs
-  env.DL_REPL_SOCKET = spec.listen_on
-  env.DL_REPL_WINDOW_TITLE = window_title
-  env.DL_REPL_WINDOW_CLASS = window_class
-  -- The user is typing in nvim; a REPL that appears as a side effect of
-  -- <M-x> must not take the keyboard. Manual launcher runs leave this unset.
-  env.DL_REPL_NO_FOCUS = "1"
-  if window_process_matchers[family] then
-    env.NVIM_SLIME_IPYTHON_EXECUTABLE = nil
-    return env
-  end
-  local ok, repl_env = pcall(require, "repl.python_env")
-  local ipython = ok and repl_env.ipython_cmd() or nil
-  local pythonpath = nil
-  local ok_paths, project_paths = pcall(require, "repl.python.project_paths")
-  if ok_paths then
-    local root = (ok and repl_env.context_root and repl_env.context_root(0)) or vim.fn.getcwd()
-    pythonpath = project_paths.prepend_for(root, env.PYTHONPATH)
-  end
-  -- Pin absolute ipython from buffer resolve. Title alone must not drift
-  -- from the process: helper otherwise resolves via shell cwd and can
-  -- start agent under a dl-repl title (or the reverse).
-  if ipython and ipython ~= "" then
-    env.NVIM_SLIME_IPYTHON_EXECUTABLE = ipython
-  else
-    env.NVIM_SLIME_IPYTHON_EXECUTABLE = nil
-  end
-  env.PYTHONPATH = pythonpath or env.PYTHONPATH
-  return env
 end
 
 -- A cold `kitty --detach` + login shell + conda activate takes ~3s on this
@@ -668,7 +595,8 @@ end
 -- `mac/dl-repl-window` died instantly on kitty 0.45's removed --class flag
 -- and <M-x> still reported only "Could not find kitty REPL window ...".
 -- Capture the launcher's own stderr/exit status so the message names it.
-local function repl_launch(family, launcher, window_title, window_class)
+local function repl_launch(spec, window_title)
+  local launcher = spec.launcher
   if not launcher or launcher == "" or vim.fn.executable(launcher) ~= 1 then
     return nil, "REPL launcher not found: " .. tostring(launcher)
   end
@@ -686,7 +614,7 @@ local function repl_launch(family, launcher, window_title, window_class)
   vim.fn.jobstart({ launcher }, {
     detach = true,
     clear_env = true,
-    env = repl_launch_env(family, window_title, window_class),
+    env = specs.child_env(spec, window_title),
     on_stderr = function(_, data)
       if not data or #data == 0 then return end
       data[1] = launch.stderr_tail .. data[1]
@@ -723,7 +651,8 @@ local function repl_launch_error(launch)
   return table.concat(parts, ": ")
 end
 
-local function ensure_repl_kitty_window(family, listen_on, title, launcher, window_class)
+local function ensure_repl_kitty_window(spec)
+  local family, listen_on, title, window_class = spec.family, spec.listen_on, spec.title, spec.window_class
   local windows = filter_windows_matching_env(
     repl_kitty_windows_for(listen_on, title, window_class),
     title,
@@ -749,7 +678,7 @@ local function ensure_repl_kitty_window(family, listen_on, title, launcher, wind
   end
 
   local window_title = next_repl_window_title(title, windows)
-  local launch, launch_error = repl_launch(family, launcher, window_title, window_class)
+  local launch, launch_error = repl_launch(spec, window_title)
   if not launch then
     return {}, true, launch_error
   end
@@ -762,12 +691,12 @@ local function ensure_repl_kitty_window(family, listen_on, title, launcher, wind
   return {}, true, repl_launch_error(launch)
 end
 
-local function wait_for_ipython_session(listen_on, title, window_id)
+local function wait_for_family_session(family, listen_on, title, window_id)
   local sessions = {}
   vim.wait(3000, function()
     local tree = kitty_tree_fresh(listen_on)
     local window = kitty_window_by_id(tree, window_id)
-    sessions = ipython_sessions(window and { window } or repl_kitty_windows(tree, title, listen_on))
+    sessions = family_sessions(window and { window } or repl_kitty_windows(tree, title, listen_on), family)
     return #sessions > 0
   end, 100)
   return sessions[1]
@@ -794,23 +723,6 @@ local function wait_for_ipython_prompt(listen_on, window_id)
   return ready
 end
 
-local function wait_for_r_session(listen_on, title, window_id)
-  local sessions = {}
-  vim.wait(3000, function()
-    local tree = kitty_tree_fresh(listen_on)
-    local window = kitty_window_by_id(tree, window_id)
-    sessions = r_sessions(window and { window } or repl_kitty_windows(tree, title, listen_on))
-    return #sessions > 0
-  end, 100)
-  return sessions[1]
-end
-
-local function wait_for_family_session(family, listen_on, title, window_id)
-  if family == "python" then return wait_for_ipython_session(listen_on, title, window_id) end
-  if family == "r" then return wait_for_r_session(listen_on, title, window_id) end
-  return nil
-end
-
 local kitty_prompts = {
   octave = { first = "octave:1>%s*$", any = "octave:%d+>%s*$" },
   sage = { first = "sage:%s*$", any = "sage:%s*$" },
@@ -830,7 +742,8 @@ local function wait_for_kitty_prompt(listen_on, window_id, pattern, previous)
 end
 
 local function register_kitty_repl(force_select)
-  local family, listen_on, title, window_class, launcher, start_command = current_kitty_target()
+  local spec = current_kitty_spec()
+  local family, listen_on, title, window_class = spec.family, spec.listen_on, spec.title, spec.window_class
   if not listen_on or listen_on == "" then
     vim.notify("Could not find kitty listen socket for vim-slime", vim.log.levels.WARN)
     return false
@@ -844,7 +757,7 @@ local function register_kitty_repl(force_select)
     )
   else
     windows, launched_window, launch_error, launched_title =
-      ensure_repl_kitty_window(family, listen_on, title, launcher, window_class)
+      ensure_repl_kitty_window(spec)
   end
   if #windows == 0 then
     notify_launch_failure(
@@ -866,10 +779,10 @@ local function register_kitty_repl(force_select)
     end
   end
 
-  local sessions = family_sessions(family, windows)
+  local sessions = family_sessions(windows, family)
   if #sessions == 0 and not force_select and not window_process_matchers[family] then
     local window = windows[1]
-    if not send_kitty_text(listen_on, window.id, start_command .. "\n") then
+    if not send_kitty_text(listen_on, window.id, spec.start_command .. "\n") then
       vim.notify("Could not start " .. family .. " in kitty slime target", vim.log.levels.WARN)
       return false
     end
@@ -877,7 +790,7 @@ local function register_kitty_repl(force_select)
     if started then
       sessions = { started }
     else
-      sessions = generic_sessions({ window }, family)
+      sessions = { kitty_discovery.session(window, family, true) }
     end
   end
 
@@ -920,13 +833,10 @@ local function register_kitty_repl(force_select)
 end
 
 function M.launch_new_repl()
-  local family, listen_on, title, window_class, launcher = current_kitty_target()
+  local spec = current_kitty_spec()
+  local family, listen_on, title, window_class = spec.family, spec.listen_on, spec.title, spec.window_class
   if not listen_on or listen_on == "" then
     vim.notify("Could not find kitty listen socket for " .. family, vim.log.levels.WARN)
-    return false
-  end
-  if not launcher or launcher == "" or vim.fn.executable(launcher) ~= 1 then
-    notify_launch_failure("REPL launcher not found: " .. tostring(launcher))
     return false
   end
   local existing = filter_windows_matching_env(
@@ -935,7 +845,7 @@ function M.launch_new_repl()
   )
   local window_title = next_repl_window_title(title, existing)
 
-  local launch, launch_error = repl_launch(family, launcher, window_title, window_class)
+  local launch, launch_error = repl_launch(spec, window_title)
   if not launch then
     notify_launch_failure(launch_error)
     return false
@@ -959,7 +869,8 @@ function M.launch_new_repl()
 end
 
 local function ensure_kitty_repl_window()
-  local family, listen_on, title = current_kitty_target()
+  local spec = current_kitty_spec()
+  local family, listen_on, title = spec.family, spec.listen_on, spec.title
   local buffer_config = vim.b.slime_config or {}
   local family_state = read_slime_family_state(family)
   local window_id = nil
@@ -1171,7 +1082,8 @@ function M.discover_kitty_repl_target()
   if vim.g.slime_target ~= "kitty" then
     return false
   end
-  local family, listen_on, title, window_class = current_kitty_target()
+  local spec = current_kitty_spec()
+  local family, listen_on, title, window_class = spec.family, spec.listen_on, spec.title, spec.window_class
   if not listen_on or listen_on == "" then
     return false
   end
@@ -1184,7 +1096,7 @@ function M.discover_kitty_repl_target()
     return false
   end
 
-  local sessions = family_sessions(family, windows)
+  local sessions = family_sessions(windows, family)
   if #sessions == 0 then
     return false
   end
@@ -1211,55 +1123,13 @@ function M.select_kitty_repl_target()
   register_kitty_repl(true)
 end
 
-local function slime_ipython_env()
-  local ok, repl_env = pcall(require, "repl.python_env")
-  if not ok then
-    return nil
-  end
-  return repl_env.ipython_cmd()
-end
-
-local function repl_restart_helper()
-  return vim.env.NVIM_SLIME_REPL_RESTART_HELPER or host_paths.get().repl_restart_helper
-end
-
-local function with_slime_ipython_env(fn)
-  local ipython = slime_ipython_env()
-  local previous = vim.env.NVIM_SLIME_IPYTHON_EXECUTABLE
-  local previous_pythonpath = vim.env.PYTHONPATH
-  local previous_repl_command = vim.env.NVIM_REPL_COMMAND
-  local previous_envs_config = vim.env.NVIM_REPL_ENVS_CONFIG
-  local previous_kitty_bin = vim.env.NVIM_SLIME_KITTY_BIN
-  vim.env.NVIM_SLIME_KITTY_BIN = host_paths.kitty_bin()
-  local configured_command = host_paths.language("python").command
-  vim.env.NVIM_REPL_COMMAND = configured_command and configured_command ~= "" and configured_command or nil
-  vim.env.NVIM_REPL_ENVS_CONFIG = host_paths.get().python_envs
-  local pythonpath = nil
-  local ok, project_paths = pcall(require, "repl.python.project_paths")
-  if ok then
-    local repl_ok, repl_env = pcall(require, "repl.python_env")
-    local root = (repl_ok and repl_env.context_root and repl_env.context_root(0)) or vim.fn.getcwd()
-    pythonpath = project_paths.prepend_for(root, vim.env.PYTHONPATH)
-  end
-  -- Always override: a stale agent pin must not survive into a dl buffer restart.
-  if ipython and ipython ~= "" then
-    vim.env.NVIM_SLIME_IPYTHON_EXECUTABLE = ipython
-  else
-    vim.env.NVIM_SLIME_IPYTHON_EXECUTABLE = nil
-  end
-  if pythonpath and pythonpath ~= "" then
-    vim.env.PYTHONPATH = pythonpath
-  end
-  fn()
-  if previous == nil then
-    vim.env.NVIM_SLIME_IPYTHON_EXECUTABLE = nil
-  else
-    vim.env.NVIM_SLIME_IPYTHON_EXECUTABLE = previous
-  end
-  vim.env.PYTHONPATH = previous_pythonpath
-  vim.env.NVIM_REPL_COMMAND = previous_repl_command
-  vim.env.NVIM_REPL_ENVS_CONFIG = previous_envs_config
-  vim.env.NVIM_SLIME_KITTY_BIN = previous_kitty_bin
+local function run_python_restart(args)
+  local spec = specs.resolve("python")
+  local command = vim.list_extend({ spec.restart_helper }, args)
+  local result = vim.system(command, { env = specs.child_env(spec), clear_env = true, text = true }):wait()
+  local output = (result.stdout or "") .. (result.stderr or "")
+  vim.notify(vim.trim(output), result.code == 0 and vim.log.levels.INFO or vim.log.levels.ERROR)
+  return result.code == 0
 end
 
 local function restart_tmux_python_process()
@@ -1274,14 +1144,7 @@ local function restart_tmux_python_process()
     target_pane = pane_id,
   }
 
-  with_slime_ipython_env(function()
-    local output = vim.fn.system({ repl_restart_helper(), "tmux", pane_id })
-    if vim.v.shell_error ~= 0 then
-      vim.notify(output, vim.log.levels.ERROR)
-      return
-    end
-    vim.notify(vim.trim(output), vim.log.levels.INFO)
-  end)
+  run_python_restart({ "tmux", pane_id })
 end
 
 local function parse_repl_slot_from_title(title)
@@ -1310,23 +1173,14 @@ local function restart_kitty_python_process()
       and (base_title .. "-" .. slot)
     or (current_title ~= "" and current_title or (base_title .. "-" .. slot))
 
-  local restarted = false
-  with_slime_ipython_env(function()
-    local output = vim.fn.system({ repl_restart_helper(), "kitty", listen_on, tostring(window_id) })
-    kitty_cache.invalidate(listen_on)
-    if vim.v.shell_error ~= 0 then
-      vim.notify(output, vim.log.levels.ERROR)
-      return
-    end
-    restarted = true
-    vim.notify(vim.trim(output), vim.log.levels.INFO)
-  end)
+  local restarted = run_python_restart({ "kitty", listen_on, tostring(window_id) })
+  kitty_cache.invalidate(listen_on)
   if not restarted then
     return
   end
 
   -- Title match may be stale/empty after restart; wait by window_id.
-  wait_for_ipython_session(listen_on, new_title, window_id)
+  wait_for_family_session("python", listen_on, new_title, window_id)
   set_kitty_repl_titles(listen_on, window_id, new_title)
   repl_focus.emit_changed({
     backend = "slime",
@@ -1353,7 +1207,7 @@ local function restart_kitty_process(family)
     return
   end
 
-  local spec = require("repl.specs").slime_kitty_spec(family)
+  local spec = specs.resolve(family)
   local command = vim.json.encode("exec " .. spec.start_command)
   local restart = kitty_restart_commands[family]:format(command)
   local listen_on, window_id = config.listen_on, config.window_id

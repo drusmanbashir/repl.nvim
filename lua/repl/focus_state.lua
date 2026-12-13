@@ -173,22 +173,14 @@ function M.publish_target(target, resolve_target)
 
   vim.fn.mkdir(vim.fn.fnamemodify(state_path, ":h"), "p")
   local existing = M.read_state()
-  local resolved_env
-  local spec = {}
-  local ok_env, repl_env = pcall(require, "repl.python_env")
-  if ok_env and family ~= "octave" and family ~= "sage" then
-    resolved_env = repl_env.resolve_for_buffer(0)
-  end
-  local ok_specs, repl_specs = pcall(require, "repl.specs")
-  if ok_specs and family then
-    spec = repl_specs.slime_kitty_spec(family)
-  end
+  local spec = family and require("repl.specs").resolve(family, backend) or {}
   local repl_spec = {
     backend = backend,
-    env_name = resolved_env and resolved_env.env_name or nil,
-    env_prefix = resolved_env and resolved_env.prefix or nil,
-    executable = resolved_env and resolved_env.ipython or nil,
+    env_name = spec.env_name,
+    env_prefix = spec.env_prefix,
+    executable = spec.executable,
     family = family,
+    fingerprint = spec.fingerprint,
     launcher = spec.launcher,
     namespace = repl_paths.namespace() or "",
     socket = spec.listen_on,
@@ -196,14 +188,6 @@ function M.publish_target(target, resolve_target)
     title_base = spec.title,
     window_class = spec.window_class,
   }
-  repl_spec.fingerprint = vim.fn.sha256(vim.json.encode({
-    repl_spec.family,
-    repl_spec.backend,
-    repl_spec.namespace,
-    repl_spec.env_name,
-    repl_spec.socket,
-    repl_spec.title_base,
-  }))
   local ready = backend == "slime"
     and type(listen_on) == "string"
     and listen_on ~= ""
@@ -227,7 +211,7 @@ function M.publish_target(target, resolve_target)
     nvim_pid = vim.fn.getpid(),
     path = vim.api.nvim_buf_get_name(0),
     platform_window_id = tonumber(vim.env.WINDOWID or ""),
-    project_root = resolved_env and resolved_env.root or nil,
+    project_root = spec.project_root,
   }
   local state = vim.tbl_extend("force", existing, {
     binding = binding,

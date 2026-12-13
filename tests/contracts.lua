@@ -44,7 +44,7 @@ assert(router.resolve(python_context) == "slime", "unknown sidecar adapter took 
 assert(router.resolve(lua_context) == "slime", "unknown sidecar adapter took Lua source")
 local command = "systemd-run --user --scope -p MemoryMax=100G -p MemorySwapMax=0 ipython"
 require("repl.config").setup({ languages = { python = { command = command } } })
-local spec = require("repl.specs").slime_kitty_spec("python")
+local spec = require("repl.specs").resolve("python")
 assert(spec.start_command:find(command, 1, true), "custom command was dropped")
 assert(spec.start_command:find("start-ipython", 1, true), "custom command bypassed inspection setup")
 print("PASS standalone module, configuration, source, notebook/DAP and command contracts")

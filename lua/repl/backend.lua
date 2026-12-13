@@ -1,7 +1,6 @@
 local M = {}
 
 local repl_registry = require("repl.registry")
-local repl_specs = require("repl.specs")
 
 local family_defaults = {
   python = "slime",
@@ -140,13 +139,6 @@ local function backend_for_family(family, filetype)
   return family_defaults[family] or family_defaults.other
 end
 
-local function configure_slime_env(family)
-  local spec = repl_specs.slime_kitty_spec(family)
-  vim.env.NVIM_SLIME_TARGET = vim.env.NVIM_SLIME_TARGET or "kitty"
-  vim.env.NVIM_SLIME_KITTY_LISTEN_ON = spec.listen_on
-  vim.env.NVIM_SLIME_KITTY_TITLE = spec.title
-end
-
 function M.registry_default_backend(family)
   local registry_default = require("repl.registry").default_backend_for_family(family)
   if registry_default then
@@ -158,13 +150,7 @@ end
 function M.current()
   local filetype = current_filetype()
   local family = M.family_for_filetype(filetype)
-  local backend = backend_for_family(family, filetype)
-
-  if backend == "slime" then
-    configure_slime_env(family)
-  end
-
-  return backend
+  return backend_for_family(family, filetype)
 end
 
 function M.tmux_enabled()
@@ -313,10 +299,6 @@ function M.use_iron()
   end
 
   M.set_current("iron", family)
-  vim.env.NVIM_SLIME_TARGET = nil
-  vim.env.NVIM_SLIME_KITTY_LISTEN_ON = nil
-  vim.env.NVIM_SLIME_KITTY_TITLE = nil
-  vim.env.NVIM_SLIME_KITTY_WINDOW_ID = nil
   require("repl.actions").setup_keymaps()
   sync_slime_editor_title()
   sync_python_focus_publish()
@@ -328,8 +310,6 @@ end
 function M.use_slime()
   local family = current_family()
   M.set_current("slime", family)
-  configure_slime_env(family)
-  vim.env.NVIM_SLIME_KITTY_WINDOW_ID = nil
 
   if not ensure_slime_runtime() then return false end
 

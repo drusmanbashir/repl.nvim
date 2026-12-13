@@ -9,6 +9,7 @@ vim.api.nvim_create_autocmd("User", {
     local data = args.data or {}
     if data.backend == "slime" and data.target == "kitty" and data.family == "python" then
       active_slime_kitty_target = {
+        bufnr = args.buf,
         listen_on = data.listen_on,
         window_id = tonumber(data.window_id),
       }
@@ -66,23 +67,15 @@ local function capture_tmux_repl_lines()
   return nil
 end
 
---- Bound slime kitty pair only (active / family g: / env / buffer). No KITTY_LISTEN_ON —
---- that is the editor socket and must not mix with a post-discover window_id.
-local function slime_kitty_bind_pair(family)
-  local slime_config = vim.b.slime_config or {}
-  local target = active_slime_kitty_target or {}
-  local listen_on = target.listen_on
-    or vim.g["ub_slime_kitty_listen_on_" .. family]
-    or vim.env.NVIM_SLIME_KITTY_LISTEN_ON
-    or slime_config.listen_on
-  local window_id = tonumber(
-    target.window_id
-      or vim.g["ub_slime_kitty_window_id_" .. family]
-      or vim.env.NVIM_SLIME_KITTY_WINDOW_ID
-      or slime_config.window_id
-      or ""
-  )
-  return listen_on, window_id
+local function bound_kitty_pair(family)
+  local config = vim.b.slime_config
+  if not config or config.family ~= family then
+    local cached = active_slime_kitty_target
+    config = family == "python" and cached and cached.bufnr == vim.api.nvim_get_current_buf() and cached
+  end
+  if config and config.listen_on and config.listen_on ~= "" and tonumber(config.window_id) then
+    return config.listen_on, tonumber(config.window_id)
+  end
 end
 
 local function capture_kitty_repl_lines()
@@ -94,14 +87,14 @@ local function capture_kitty_repl_lines()
     return "python"
   end)()
 
-  local listen_on, window_id = slime_kitty_bind_pair(family)
+  local listen_on, window_id = bound_kitty_pair(family)
   if not window_id then
     -- Discover-only: bind existing env-matching REPL. Never launch / type start_command.
     local ok, repl_backend = pcall(require, "repl")
     if ok and type(repl_backend.discover_slime_target) == "function" then
       pcall(repl_backend.discover_slime_target)
     end
-    listen_on, window_id = slime_kitty_bind_pair(family)
+    listen_on, window_id = bound_kitty_pair(family)
   end
 
   if not listen_on or listen_on == "" then

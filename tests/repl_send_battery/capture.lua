@@ -91,7 +91,7 @@ end
 local function bind_fake_repl()
   -- Pre-bound REPL: the window the binding names exists in the fake tree and
   -- carries the env title, so ensure_kitty_repl_window takes its bound path.
-  local spec = require("repl.specs").slime_kitty_spec("python")
+  local spec = require("repl.specs").resolve("python")
   local tree = {
     {
       id = 1,
